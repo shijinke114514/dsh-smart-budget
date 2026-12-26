@@ -40,7 +40,8 @@ window.__ModuleLoader__.load({
       '.tb-row2 .tb-auto-pill{width:18px;height:10px}',
       '.tb-row2 .tb-auto-knob{width:6px;height:6px}',
       '.tb-row2 .tb-auto[aria-checked="true"] .tb-auto-knob{transform:translateX(8px)}',
-      'div[class$="_card"]:has(.tb-row2){display:grid;grid-template-columns:224px minmax(0,1fr);grid-template-rows:84px 32px;column-gap:20px;row-gap:6px;height:140px;box-sizing:border-box;padding:8px 12px 10px;align-items:stretch}',
+      // Rows: [attachment rail (auto, 0 when none)] [text area 1fr] [trailing 32px].
+      'div[class$="_card"]:has(.tb-row2){display:grid;grid-template-columns:224px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) 32px;column-gap:20px;row-gap:6px;height:140px;box-sizing:border-box;padding:8px 12px 10px;align-items:stretch}',
       'div[class$="_card"]:has(.tb-row2) div[class$="_row"]{display:contents}',
       // Flatten only plain div wrappers so every control becomes a direct grid item
       // of _tools. NEVER flatten `span[..._root]`: that is the Menu primitive's own
@@ -48,7 +49,7 @@ window.__ModuleLoader__.load({
       // positioning and the permission menu jumps to the window's top-right corner.
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-plugin],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-slot-item],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-slot="conversation.input.left"],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] > div[class$="_modes"],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .dwmc-host{display:contents}',
       // Left shelf: 2 columns, auto rows, scroll only when it overflows.
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]{grid-column:1;grid-row:1 / span 2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:28px;gap:6px;align-content:start;justify-items:stretch;min-width:0;min-height:0;align-self:stretch;overflow-y:auto;overflow-x:hidden;padding-right:8px;border-right:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l2,#ddd));scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,rgba(128,128,128,.35)) transparent}',
+      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]{grid-column:1;grid-row:1 / span 3;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:28px;gap:6px;align-content:start;justify-items:stretch;min-width:0;min-height:0;align-self:stretch;overflow-y:auto;overflow-x:hidden;padding-right:8px;border-right:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l2,#ddd));scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,rgba(128,128,128,.35)) transparent}',
       // Slim, rounded, translucent scrollbar (6px) with a little breathing room.
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar{width:6px;height:6px}',
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar-track{background:transparent;margin:2px 0}',
@@ -60,9 +61,12 @@ window.__ModuleLoader__.load({
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] button:disabled{opacity:.5;cursor:default}',
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .tb-dec{display:flex;min-width:0}',
       'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .tb-dec .tb-auto-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
-      // Right column: fixed 84px text scrollport on top, trailing row below.
-      'div[class$="_card"]:has(.tb-row2) > div[class$="_scroll"]{grid-column:2;grid-row:1;align-self:stretch;min-height:0;max-height:none;overflow-y:auto;margin-right:0;padding-right:2px}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_trailing"]{grid-column:2;grid-row:2;margin-left:0;justify-content:flex-end;align-self:center;min-width:0}',
+      // Right column: attachment rail (when files/images are attached) on top inside the
+      // message area, text scrollport below, trailing row last. The rail is scaled to
+      // ~55% so thumbnails stay compact and the text area remains usable/scrollable.
+      'div[class$="_card"]:has(.tb-row2) > div[class$="_rail"],div[class$="_card"]:has(.tb-row2) > * > div[class$="_rail"]{grid-column:2;grid-row:1;align-self:end;justify-self:stretch;min-width:0;min-height:0;margin:0;padding:0;zoom:.55;overflow:hidden}',
+      'div[class$="_card"]:has(.tb-row2) > div[class$="_scroll"]{grid-column:2;grid-row:2;align-self:stretch;min-height:0;max-height:none;overflow-y:auto;margin-right:0;padding-right:2px}',
+      'div[class$="_card"]:has(.tb-row2) div[class$="_trailing"]{grid-column:2;grid-row:3;margin-left:0;justify-content:flex-end;align-self:center;min-width:0}',
       '.tb-dec{position:relative;display:inline-flex;align-items:center;flex:none}',
       '.tb-dec-panel{position:fixed;z-index:2147483000;max-height:62vh;overflow:auto;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#1e1e1e);border:1px solid var(--dsw-alias-border-l1,#444);box-shadow:0 8px 24px rgba(0,0,0,.35);color:var(--dsw-alias-label-primary,#eee);font-size:12px;line-height:1.55;text-align:left;white-space:normal;cursor:default}',
       '.tb-dec-row{display:flex;gap:8px;margin:2px 0}',
@@ -121,10 +125,13 @@ window.__ModuleLoader__.load({
       React.useEffect(function () {
         alive.current = true
         let timer
+        let interval
         function attempt() {
           fetchJson('').then(function (json) {
             if (!alive.current) return
-            setState({ phase: 'ready', auto: json.auto === true, persisted: json.persisted !== false, error: '' })
+            setState(function (s) {
+              return Object.assign({}, s, { phase: s.phase === 'saving' ? s.phase : 'ready', auto: json.auto === true, persisted: json.persisted !== false, error: '' })
+            })
           }).catch(function (error) {
             if (!alive.current) return
             setState({ phase: 'error', auto: false, persisted: true, error: String((error && error.message) || error) })
@@ -132,14 +139,17 @@ window.__ModuleLoader__.load({
           })
         }
         attempt()
-        return function () { alive.current = false; clearTimeout(timer) }
+        // Poll so the 自动推理 switch reflects changes made by the 聊天模式 branch
+        // switch (turning chat ON turns 自动推理 OFF, and vice versa).
+        interval = setInterval(attempt, 2000)
+        return function () { alive.current = false; clearTimeout(timer); clearInterval(interval) }
       }, [])
 
       function toggleAuto() {
         if (state.phase !== 'ready') return
         const next = !state.auto
         setState(function (s) { return Object.assign({}, s, { phase: 'saving' }) })
-        writePref({ auto: next }).then(function (json) {
+        writePref({ auto: next, sessionId: sessionId }).then(function (json) {
           if (!alive.current) return
           setState(function (s) {
             return Object.assign({}, s, { phase: 'ready', auto: json.auto === true, persisted: json.persisted !== false, error: json.persisted === false ? 'saved in memory only' : '' })
@@ -159,7 +169,7 @@ window.__ModuleLoader__.load({
           ? '无法读取（' + state.error + '）'
           : state.phase === 'saving'
             ? '保存中…'
-            : autoOn ? '开：小模型判定推理等级、工具组、会话模式' : '关：手动控制，插件不自动决定'
+            : autoOn ? '开：小模型判定推理等级、工具组、会话模式（不含聊天模式）' : '关：手动控制，插件不自动决定'
       const autoTitle = '自动推理等级 / Auto — ' + autoStatus + (state.error && ready ? '（' + state.error + '）' : '') + ' — 点击切换'
       const autoAria = '自动选择推理等级（当前' + (state.phase === 'ready' ? (autoOn ? '开启' : '关闭') : state.phase === 'loading' ? '读取中' : '未知') + '）'
 
@@ -227,7 +237,7 @@ window.__ModuleLoader__.load({
         if (state.phase !== 'ready') return
         const next = !state.allowChat
         setState(function (s) { return Object.assign({}, s, { phase: 'saving' }) })
-        writePref({ allowChat: next }).then(function (json) {
+        writePref({ allowChat: next, sessionId: sessionId }).then(function (json) {
           if (!alive.current) return
           setState(function (s) { return Object.assign({}, s, { phase: 'ready', allowChat: json.allowChat === true, persisted: json.persisted !== false }) })
         }).catch(function (error) {
@@ -278,10 +288,10 @@ window.__ModuleLoader__.load({
       const ready = state.phase === 'ready'
       const chatOn = ready && state.allowChat
       const busy = state.phase === 'loading' || state.phase === 'saving'
-      const chatTitle = '允许聊天模式 / Allow chat mode — ' + (ready
-        ? (chatOn ? '开：模式判定可以选聊天模式' : '关：屏蔽聊天模式，最轻是标准模式')
+      const chatTitle = '聊天模式 / Chat mode — ' + (ready
+        ? (chatOn ? '开：聊天模式分支（本会话切到 chat 预设；自动推理已暂停）' : '关：自动推理分支（小模型不会选聊天模式）')
         : state.phase === 'loading' ? '读取中…' : state.phase === 'saving' ? '保存中…' : '无法读取') + ' — 点击切换'
-      const chatAria = '允许聊天模式（当前' + (state.phase === 'ready' ? (chatOn ? '开启' : '关闭') : state.phase === 'loading' ? '读取中' : '未知') + '）'
+      const chatAria = '聊天模式（当前' + (state.phase === 'ready' ? (chatOn ? '开启' : '关闭') : state.phase === 'loading' ? '读取中' : '未知') + '）'
 
       const d = state.decision
       let chipSummary = '判定 —'

@@ -2,13 +2,13 @@
 
 **小模型先推理，再把每条消息真正需要的东西配好：会话模式、推理等级、工具组。**
 
-一个 DSH 插件（v0.8.0）。你在输入框打字停顿约 350ms，插件就让一个小模型（默认 `deepseek-flash`，`reasoningEffort: low`，先思考再决定）读这条消息，输出一行 JSON，一次决定三件事：
+一个 DSH 插件（v0.8.2）。你在输入框打字停顿约 350ms，插件就让一个小模型（默认 `deepseek-flash`，`reasoningEffort: low`，先思考再决定）读这条消息，输出一行 JSON，一次决定三件事：
 
-- **会话模式**（agent preset）—— 标准 / PTC / 创造 / 极简 / OPS (PTC)；**聊天模式默认屏蔽**（独立开关可开）。新会话在 `turn/start` 之前 `select()`；已开始的会话在发送前用 `recompose()` 重新装配并补写 `agent-preset/selected`，真的换掉整套工具与提示词，不只是改标签。
+- **会话模式**（agent preset）—— 标准 / PTC / 创造 / 极简 / OPS (PTC)；**自动判定永远不包含聊天模式**。聊天模式是插件另一条**独立分支**：由「聊天模式」开关直接切换（打开即把本会话切到 `chat`，同时自动推理暂停），不是给自动判定放行 chat 的权限开关。新会话在 `turn/start` 之前 `select()`；已开始的会话在发送前用 `recompose()` 重新装配并补写 `agent-preset/selected`，真的换掉整套工具与提示词，不只是改标签。
 - **推理等级** —— `off / low / medium / high / max`，按模型实际声明的档位映射（本机 `deepseek-flash` 声明 `off/low/high/max`）；`model.select` 写入，**第一条请求**就是对的档。
 - **工具组** —— `search / office / motion / desktop / team / routine` 只保留用得上的；其余组的 schema 从该会话的模型可见工具表里摘掉，不再随每次请求计入 prompt。
 
-模型没赶上（粘贴后立刻回车）或输出不合法时，退回原来的本地关键词/结构规则，**失败开放**：会话仍保留完整工具集，不会把会话弄坏。
+**会话模式只由模型判定，不靠关键词表，也没有规则兜底切换**：模型没赶上（粘贴后立刻回车）或输出不合法时，会话保持当前模式不乱切。推理等级与工具组若没赶上判定，则在消息到达时退回本地结构/关键词规则兜底，**失败开放**：会话仍保留完整工具集，不会把会话弄坏。
 
 ## 输入框界面
 
@@ -25,10 +25,11 @@
 
 - **左半边**是 2×3 的等宽按钮格（每颗约 105×28、圆角 8、12px 字、统一 hover）；现有 6 个控件正好排满，以后新增控件自动换行、超出时滚动（6px 圆角半透明滚动条）。
 - 三个属于本插件的控件：
-  - **自动推理**（总开关，默认开）：开 = 小模型判定三项并生效；关 = 全部交回手动。
-  - **聊天模式**（默认关）：关 = 给模型的模式表里没有 `chat`，模型硬选也无效；开才允许。聊天模式只有 `web_search` / `web_fetch` 两个工具，一次误判会把会话锁死，所以默认屏蔽。
+  - **自动推理**（默认开）：自动分支的总开关。开 = 小模型判定三项并生效（**不含聊天模式**）；关 = 全部交回手动。
+  - **聊天模式**（默认关）：插件的一条**独立分支开关**，和自动推理互斥。**打开** = 本会话直接切到聊天模式（`chat` 预设，只有 `web_search` / `web_fetch`）、自动推理随即失效（开关变关）、不调用小模型；**关闭** = 回到自动推理分支（自动推理回开）并恢复进聊天前的预设（默认 `standard`）。聊天模式只有两个 web 工具，不会被自动判定选中。
   - **判定 …** 标签（摘要如 `判定 标准 · medium ▸`）：点开浮在按钮上方（portal 到 body、不裁切），显示最近一次判定：模式 / 推理等级 / 工具组、**模型思考原文**（`reasoning-delta`，多少字）、**判定优先级**（prompt 里的指引顺序）、失败原因；点外面 / Esc / resize 自动关。
 - 原生「完全权限」菜单、AI 控制电脑开关照常可用（它们浮在自己按钮上方）。
+- **上传/粘贴图片或文件后**：附件缩略图显示在右侧消息区顶部（自动缩小到约 55%，`grid-row:1`），文字输入区自动让出高度（仍可上下滚），不会挤歪两栏布局。
 
 ## 工作原理（一条消息的时序）
 
@@ -42,7 +43,7 @@
 5. **运行时兜底**：模型凭记忆调用被隐藏工具 → `tools/pre-execute` 返回带自救指引的拒绝（去调 `tool_budget`）；strict 模式还可拦同参数重复调用（`repeatLimit=2`）。
 6. **逃生口 `tool_budget`**：参数 `tier` / `groups` / `effort`，只增不减、下一步生效；无参数查看当前预算（可见/隐藏组、估算节省、原因、等级来源、模式来源）。`/toolbudget stats|minimal|standard|full|auto|off` 命令同理。
 
-### 兜底规则（仅当 hint 没赶上 / 模型失败时使用）
+### 兜底规则（仅当 hint 没赶上 / 模型失败时使用；**只管推理等级与工具组，不切模式**）
 
 - `classify(text, config, keywords)`：本地关键词 + 消息长度 + 「无需工具」形态启发式给 `{tier, matched, keep}`；默认档位 `minimal=[]`、`standard=['search']`、`full=全部`。
 - `ruleEffort`：按任务结构打分（推理链/代码生成/调试/设计…）；`effortWithToolFloor` 给工具任务托底。`refineWithJudge`/`askJudge`（同一个小模型，8 token / 8s）只在规则不确定且消息 ≥30 字时调用（现在正常路径已由 hint judge 决定，它只服务兜底）。
@@ -70,18 +71,19 @@
 
 - **可用模式**：`standard` 标准、`ptc` PTC（只给 `run_code` + SDK，批量调用工具）、`minimal` 极简（终端+看图）、`cordis` 创造（写 DSH 插件/预设）、`ops-ptc` OPS (PTC)（dsh-ops 的增强 PTC）、`chat` 聊天（仅 web，默认屏蔽）。
 - 判定指引（面板里也能看到）：明确要求切模式 → 照做；要碰电脑/文件/应用/设置/硬件/网络做实事 → 标准，哪怕口气随意；写 DSH 扩展 → 创造；对一批项大量重复调用再筛选/统计/去重 → PTC；当前已是工作模式且只是寒暄/确认 → 保持当前；拿不准 → 标准。
+- **聊天模式不走自动判定**：自动分支的候选模式表里根本没有 `chat`（模型硬答也会被丢弃）。要聊天请打开「聊天模式」独立开关——点开立即把当前会话切到 `chat` 预设并暂停自动推理，关掉自动推理回开并恢复进聊天前的预设（默认 `standard`）。
 - **每次草稿都重新判**，所以同一个会话聊着聊着模式可能被模型改掉（比如从创造切到标准）。想稳住：关掉「自动推理」，或等后续加模式锁。
 
 ## 配置（DEFAULTS）
 
 `mode:'auto'`, `initialTier:'standard'`, `groups`, `tiers`, `neverHide:[]`, `strictness:'standard'`, `minSavingsTokens:0`, `repeatLimit:2`, `repeatExempt`, `autoPreset:true`, `reasoning:{mode:'auto', autoSelect:true, defaultEffort:'low', minEffort:'low', toolFloor:'low', judge:'auto', judgeModel:'', maxJudgeTokens:8, maxJudgePerSession:40}`, `log:false`。
 
-开关持久化在 `~/.dsh/storages/tool-budget/settings.json`：`autoReasoning`、`allowChat`（默认 false）。
+开关持久化在 `~/.dsh/storages/tool-budget/settings.json`：`autoReasoning`、`allowChat`（聊天分支开关，默认 false）。两者互斥：开 `allowChat` 会把 `autoReasoning` 写为 false；再开 `autoReasoning` 会退出聊天分支并写回 `allowChat:false`。
 
 ## 限制
 
 - 模型判定不一定 100% 准（`deepseek-flash` low 推理档）；面板显示思考原文与优先级供你核对。判定优先级是 prompt 指引，不是硬编码决策树。
-- 打字停顿才触发判定；粘贴立刻回车或模型没答完 → 该条走本地规则兜底（模式不变）。
+- 打字停顿才触发判定；粘贴立刻回车或模型没答完 → 会话模式保持不变，推理等级与工具组该条走本地规则兜底。
 - 每位用户的模型路由 / 可用模式以 `agentPresets.list()` 与 `llm.listModels()` 为准；未装 dsh-ops 就没有 `ops-ptc`。
 - 判定记录存在插件进程内存里，插件重载/应用重启后「判定 —」清空。
 - 只降低 prompt 开销，不是权限或安全边界；在只暴露 `run_code` 的 PTC 会话里按工具名隐藏不适用。
@@ -93,6 +95,6 @@
 - `client.js`（浏览器端，无构建）：`自动推理` 开关组件 + `聊天模式/判定` 组件 + 注入 CSS（两栏布局、等宽按钮格、滚动条、悬浮面板）。
 - `locale/zh.json`、`locale/en.json`：插件管理器的标题与简介。
 - `test/`：`budget` / `auto-switch` / `preset` / `package` 四套离线测试。
-- `CHANGELOG.md`（v0.8.0 起含全部过程）、`PUBLISHING.md`、`market/`（市场条目与文案）、`icon.svg`。
+- `CHANGELOG.md`（含全部过程与历史版本）、`PUBLISHING.md`、`market/`（市场条目与文案）、`icon.svg`。
 
 兼容 DSH 0.3.0-rc.1 及以上（0.3.0-rc.4 实测）。MIT。

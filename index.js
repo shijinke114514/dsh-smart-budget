@@ -619,20 +619,20 @@ const JUDGE_PRIORITY = [
   '开发 DSH 的插件 / 预设 / 主题 / 技能 → 创造模式',
   '对一批项做大量重复工具调用并筛选 / 去重 / 统计 / 汇总 → PTC 模式（有 ops_* 工具时 OPS (PTC)）',
   '当前已是工作模式、只是寒暄或确认 → 保持当前模式',
-  '拿不准 → 标准模式（聊天模式只有联网搜索，什么也干不了）',
+  '拿不准 → 标准模式（自动模式从不选聊天模式；聊天模式由它自己的分支开关切换）',
 ]
 
 /**
  * Prompt for the hint judge. Exported for tests.
  * options: { roster: [{id,name,description}], groups: [{name,title}],
- *            current?, previous?, allowChat?: boolean }
+ *            current?, previous? }
+ * 聊天模式 is NEVER part of automatic judging: it is its own branch switch.
  */
 function buildHintPrompt(text, options) {
-  const roster = options?.roster ?? []
+  const roster = (options?.roster ?? []).filter((p) => p && p.id !== 'chat')
   const groupList = options?.groups ?? []
   const current = options?.current
   const previous = options?.previous
-  const allowChat = options?.allowChat !== false
   const modeLines = roster.map((p) => {
     const name = p.name && p.name !== p.id ? ` (${p.name})` : ''
     const description = p.description ? `: ${String(p.description).replace(/\s+/g, ' ').slice(0, 200)}` : ''
@@ -646,7 +646,7 @@ function buildHintPrompt(text, options) {
     '1) "mode" — the session capability profile (agent preset). Available:',
     ...modeLines,
   ]
-  if (!allowChat) parts.push('聊天模式 (chat) is DISABLED by the user: never choose chat. The lightest allowed mode is standard.')
+  parts.push('聊天模式 (chat) is a separate branch selected only by its own switch — never choose chat here. The lightest automatic mode is standard.')
   parts.push(
     '',
     '2) "effort" — reasoning effort for this message: one of off, low, medium, high, max.',
@@ -670,11 +670,11 @@ function buildHintPrompt(text, options) {
     'How to decide:',
     '- Judge what the message asks the agent to DO, not how technical it sounds.',
     '- Anything that touches this computer / files / apps / settings / hardware / the network for a real task (fix, change, install, roll back, check, open, clean, search…) -> standard, even when worded casually.',
-    '- Only pure conversation, explanation, knowledge question, translation or writing text alone may use chat (chat has web search only — no files, no terminal, no desktop).',
+    '- Pure conversation, explanation, knowledge question, translation or writing text alone -> use standard (chat is a separate branch and never chosen automatically).',
     '- Building DSH plugins / presets / themes / skills -> cordis. Many repetitive tool calls over a list of items -> ptc.',
     '- If the user explicitly asks to switch mode, choose the mode they asked for.',
     '- If the current mode is already a working mode and the message is only an acknowledgement or small talk, keep the current mode id.',
-    '- When unsure, choose standard: it can still answer text, whereas chat cannot run anything.',
+    '- When unsure, choose standard (it can always answer text, while chat is a separate switch).',
     '- groups: include "search" only if web lookup is needed; "desktop" for screen / desktop control; "office" for Word / PPT / Excel documents; "motion" for video or animation; "team" for subagents / task board; "routine" for schedules / reminders / plugins / skills. Leave out what the task does not need.',
   )
   return parts.join('\n')
@@ -811,7 +811,7 @@ export function apply(ctx, rawConfig) {
   // web search tools, so a misjudged chat locks the whole session out of any
   // real work. Turned on, the mode judge may choose it again.
   const savedAllowChat = readAllowChatPreference()
-  let allowChat = savedAllowChat === undefined ? false : savedAllowChat
+  let chatBranch = savedAllowChat === undefined ? false : savedAllowChat
 
 
   /** Per-agent gate state. Weak so a disposed agent is never a leak. */
@@ -1469,8 +1469,8 @@ export function apply(ctx, rawConfig) {
       state.presetJudgeError = 'no preset roster'
       return undefined
     }
-    // 聊天模式 is offered to the model only when the separate switch is on.
-    const available = allowChat ? roster : roster.filter((p) => p.id !== 'chat')
+    // 聊天模式 is never offered to the auto judge — it is its own branch switch.
+    const available = roster.filter((p) => p.id !== 'chat')
     const groups = Object.entries(config.groups).map(([name, group]) => ({
       name,
       title: typeof group?.title === 'string' && group.title !== '' ? group.title : name,
@@ -1491,7 +1491,7 @@ export function apply(ctx, rawConfig) {
     } catch { /* leave the adapter default */ }
     const current = currentPreset(agent)
     const previous = typeof state.lastEffortText === 'string' && state.lastEffortText !== text ? state.lastEffortText : ''
-    const prompt = buildHintPrompt(text, { roster: available, groups, current, previous, allowChat })
+    const prompt = buildHintPrompt(text, { roster: available, groups, current, previous })
     let answer = ''
     let reasoning = ''
     try {
@@ -1650,12 +1650,70 @@ export function apply(ctx, rawConfig) {
     return { tier: labelFor(keep, config), matched: [...keep], keep, reason: 'model judge' }
   }
 
+  /** Full-visibility verdict used while in the chat branch (no group hiding). */
+  function allGroupsVerdict() {
+    const keep = new Set(config.groupKeys)
+    return { tier: 'full', matched: [...keep], keep, reason: 'chat-branch' }
+  }
+
+  /**
+   * Put a session into 聊天模式 (its own branch). No model call: the branch
+   * switch itself asked for chat. Remembers the previous preset so leaving the
+   * branch can restore it. While in chat, tool groups are NOT restricted (the
+   * chat preset only has web tools, and hiding web_search would break it).
+   */
+  async function enterChatBranchFor(agent, state) {
+    const current = currentPreset(agent)
+    if (current === 'chat') {
+      if (state.preset === undefined || state.preset.id !== 'chat') {
+        state.preset = { id: 'chat', why: 'chat-branch', applied: true, kept: true }
+      }
+      return state.preset
+    }
+    if (typeof current === 'string' && current !== '') state.presetBeforeChat = current
+    if (typeof state.presetBeforeChat !== 'string' || state.presetBeforeChat === 'chat') state.presetBeforeChat = 'standard'
+    await applyPreset(agent, state, { id: 'chat', why: 'chat-branch' }, allGroupsVerdict(), true)
+    return state.preset
+  }
+
+  /** Leave 聊天模式: restore the preset that was active before entering chat. */
+  async function leaveChatBranchFor(agent, state) {
+    const current = currentPreset(agent)
+    if (current !== 'chat') {
+      state.presetBeforeChat = undefined
+      return state.preset ?? null
+    }
+    const target = typeof state.presetBeforeChat === 'string' && state.presetBeforeChat !== 'chat' ? state.presetBeforeChat : 'standard'
+    await applyPreset(agent, state, { id: target, why: 'leave-chat' }, allGroupsVerdict(), true)
+    state.presetBeforeChat = undefined
+    return state.preset
+  }
+
   async function presetFromHint(sessionId, text) {
-    if (!autoReasoning) return { skipped: 'auto-off' }
+    if (!autoReasoning && !chatBranch) return { skipped: 'auto-off' }
     const agents = ctx.get?.('agents') ?? null
     const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
     if (agent === undefined || agent === null) return { skipped: 'no-agent' }
     const state = stateOf(agent)
+    if (chatBranch) {
+      // 聊天模式 is a separate branch: no small-model judge and no effort/tool
+      // decisions — just make sure this session runs the chat preset.
+      const normalized = String(text).trim()
+      const preset = await enterChatBranchFor(agent, state)
+      hintDecisions.set(sessionId, {
+        at: Date.now(),
+        text: normalized.slice(0, 200),
+        mode: 'chat',
+        effort: null,
+        groups: null,
+        reasoning: '',
+        reasoningChars: 0,
+        branch: 'chat',
+      })
+      state.hintDecision = undefined
+      state.presetTried = true
+      return { preset, chatBranch: true }
+    }
     const seq = ++hintSeq
     hintSeqBySession.set(sessionId, seq)
     const decision = await judgeHint(agent, text, state)
@@ -1730,6 +1788,13 @@ export function apply(ctx, rawConfig) {
   function observe(agent, messages) {
     if (agent === null || typeof agent !== 'object') return
     const state = stateOf(agent)
+    // 聊天模式 branch: no auto reasoning, no tool-group hiding — the chat
+    // preset (web search only) is left exactly as the registry hands it out.
+    if (chatBranch) {
+      state.hintDecision = undefined
+      state.presetTried = true
+      return
+    }
     let text = humanText(messages)
     // A delegated prompt arrives wrapped ("Agent lead sent a message: …") with
     // injected context appended to the same paragraph, so it cannot be trusted
@@ -2122,18 +2187,65 @@ export function apply(ctx, rawConfig) {
    * sidebar switch: automatic reasoning level
    * ---------------------------------------------------------------- */
 
-  /** Flip the switch, remember it, and return what the client should display. */
-  function setAutoReasoning(next) {
-    autoReasoning = next === true
-    const persisted = writeAutoPreference(autoReasoning)
-    return { auto: autoReasoning, persisted }
+  /** Find one session agent by id (for switch-driven preset changes). */
+  function agentOf(sessionId) {
+    try {
+      const agents = ctx.get?.('agents') ?? null
+      return typeof agents?.get === 'function' && typeof sessionId === 'string' ? agents.get(sessionId) : undefined
+    } catch {
+      return undefined
+    }
   }
 
-  /** Flip the separate "allow chat mode" switch. */
-  function setAllowChat(next) {
-    allowChat = next === true
-    const persisted = writeAllowChatPreference(allowChat)
-    return { allowChat, persisted }
+  /**
+   * 自动推理 switch. Turning it ON also leaves the 聊天模式 branch (the two
+   * switches are mutually exclusive branches); if the session still runs the
+   * chat preset, try to restore the preset it had before entering chat.
+   */
+  async function setAutoReasoning(next, sessionId) {
+    autoReasoning = next === true
+    let chatBranchChanged = false
+    if (autoReasoning && chatBranch) {
+      chatBranch = false
+      writeAllowChatPreference(false)
+      chatBranchChanged = true
+    }
+    const persisted = writeAutoPreference(autoReasoning)
+    let switched = null
+    if (chatBranchChanged && typeof sessionId === 'string' && sessionId !== '') {
+      const agent = agentOf(sessionId)
+      if (agent !== undefined && agent !== null) switched = await leaveChatBranchFor(agent, stateOf(agent))
+    }
+    return { auto: autoReasoning, allowChat: chatBranch, persisted, switched }
+  }
+
+  /**
+   * 聊天模式 switch — a separate branch of the plugin, not a permission for the
+   * auto judge. ON: the session moves to the chat preset (web tools only) and
+   * 自动推理 is turned OFF. OFF: back to the auto branch (自动推理 ON) and the
+   * preset from before entering chat is restored. The auto branch itself never
+   * considers chat.
+   */
+  async function setAllowChat(next, sessionId) {
+    const previous = chatBranch
+    chatBranch = next === true
+    const persistedChat = writeAllowChatPreference(chatBranch)
+    let persistedAuto = true
+    let switched = null
+    if (previous !== chatBranch) {
+      autoReasoning = !chatBranch
+      persistedAuto = writeAutoPreference(autoReasoning)
+      if (typeof sessionId === 'string' && sessionId !== '') {
+        const agent = agentOf(sessionId)
+        if (agent !== undefined && agent !== null) {
+          const state = stateOf(agent)
+          switched = chatBranch
+            ? await enterChatBranchFor(agent, state)
+            : await leaveChatBranchFor(agent, state)
+        }
+      }
+    }
+    return { allowChat: chatBranch, auto: autoReasoning, persisted: persistedChat && persistedAuto, switched }
   }
 
   try {
@@ -2156,7 +2268,8 @@ export function apply(ctx, rawConfig) {
               } catch { /* ignore a malformed url */ }
               send(200, {
                 auto: autoReasoning,
-                allowChat,
+                allowChat: chatBranch,
+                chatBranch,
                 mode: config.reasoning.mode,
                 decision: sessionId === '' ? null : (hintDecisions.get(sessionId) ?? null),
                 priority: JUDGE_PRIORITY,
@@ -2181,12 +2294,12 @@ export function apply(ctx, rawConfig) {
               return
             }
             if (typeof body?.auto === 'boolean') {
-              const result = setAutoReasoning(body.auto)
+              const result = await setAutoReasoning(body.auto, typeof body.sessionId === 'string' ? body.sessionId : '')
               send(result.persisted ? 200 : 500, result)
               return
             }
             if (typeof body?.allowChat === 'boolean') {
-              const result = setAllowChat(body.allowChat)
+              const result = await setAllowChat(body.allowChat, typeof body.sessionId === 'string' ? body.sessionId : '')
               send(result.persisted ? 200 : 500, result)
               return
             }
