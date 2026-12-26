@@ -56,7 +56,7 @@
 
 ## 技术细节（给开发者与想核对口径的人）
 
-> 本文档对应 **v1.0.0-thunder.1**（实验性 opt-in Thunder 预设；尚未上传 GitHub Release；最新 Release 仍为 v0.10.0，见下文「安装」）。默认行为仍是 v0.14.0 的安全/缓存优先策略；Thunder 默认关闭，需显式 `/smartbudget thunder on`。版本、发布说明与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。
+> 本文档对应 **v1.0.0-thunder.1**（实验性 opt-in Thunder 预设；已发布为 GitHub Release 预发布实验版，见下文「安装」）。默认行为仍是 v0.14.0 的安全/缓存优先策略；Thunder 默认关闭，需显式 `/smartbudget thunder on`。版本、发布说明与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 给 DeepSeek Harness 用的**缓存优先工具预算插件**。`v1.0.0-thunder.1` 起增加实验性的 **Thunder 预设——任务级花费自动驾驶（task-level spend autopilot）**：在**请求发出前**做决策与预算（pre-request decision & budget layer），并为当前任务记一份可审计的决策账本。默认不开启 Thunder；不开启时行为与 v0.14.0 相同：把当前任务用不到的整组工具 schema 隐藏起来，并默认不为了方便而频繁改工具表（改工具表会让 prompt 前缀缓存失效）。
 
@@ -72,7 +72,7 @@
 
 ## Thunder 预设（`v1.0.0-thunder.1`，实验性 opt-in）
 
-> **实验性、默认关闭、尚未发布**。`v1.0.0-thunder.1` 没有 GitHub Release（最新 Release 仍是 v0.10.0）；[`market/entry.yml`](market/entry.yml) 的 tarball 在发布前继续指向 v0.10.0。它只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主端到端验证**。API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
+> **实验性、默认关闭、已发布为 GitHub Release（预发布实验版）**。`v1.0.0-thunder.1` 的 Release 资产为 `dsh-smart-budget-1.0.0-thunder.1.tgz`；[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版。它只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主端到端验证**。API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
 
 **定位**：Thunder 是原有缓存优先工具预算之上的**任务级花费自动驾驶**，即**请求前决策与预算层**：在当前任务内记录每次决策（估算 vs 实际）、维护任务预算，并提供能力菜单、缓存车道 advisor 与边际收益止损三个引擎。它**不是**上下文压缩器（不压缩、不裁剪、不改写历史消息或工具结果），**不是**通用账单仪表盘（不读真实账单、不做 provider 账目聚合），**不**改写工具结果，**不**切换模型或供应商，**不**上传数据。
 
@@ -369,7 +369,7 @@ allowed      = savedTokens > 0 && netBenefit > 0
 
 本包是 `"private": true` 的仓库内分发插件，**不发布 npm**，所以没有 `npm install dsh-smart-budget` 这种安装方式。请用下面任一种：
 
-1. **本机打包 v1.0.0-thunder.1（尚未发布）**：在本目录执行 `pnpm pack` 得到 `dsh-smart-budget-1.0.0-thunder.1.tgz`，再交给 DSH 的插件安装流程 / 本机插件管理器（见第 2 条）。**v1.0.0-thunder.1 目前没有 GitHub Release 产物**；最新 GitHub Release 仍为 v0.10.0（v0.11.0 至 v1.0.0-thunder.1 都没有发布过 Release），所以不要按版本号猜 `releases/download/...` 的链接，那会 404。源仓库是 `shijinke114514/dsh-smart-budget`。只有维护者上传本版 tgz 并更新 [`market/entry.yml`](market/entry.yml) 后，才可从 [GitHub Releases](https://github.com/shijinke114514/dsh-smart-budget/releases) 下载；在此之前 `market/entry.yml` 的 tarball 仍指向 v0.10.0。
+1. **从 GitHub Release 安装 v1.0.0-thunder.1（实验性）**：从 [v1.0.0-thunder.1 Release](https://github.com/shijinke114514/dsh-smart-budget/releases/tag/v1.0.0-thunder.1) 下载 `dsh-smart-budget-1.0.0-thunder.1.tgz`，再交给 DSH 的插件安装流程 / 本机插件管理器（见第 2 条）。也可在本目录执行 `pnpm pack` 自行打包。源仓库是 `shijinke114514/dsh-smart-budget`；[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版 Release 资产。
 2. **本机插件管理器**：直接选择本地打好的 `dsh-smart-budget-1.0.0-thunder.1.tgz` 安装即可。本版包含实验性 opt-in Thunder 预设，默认关闭。
 
 - 包内已带 `index.js`、`thunder.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md`、`CHANGELOG.md`、`docs/THUNDER_API_AUDIT.md`、`LICENSE`，不需要构建步骤。

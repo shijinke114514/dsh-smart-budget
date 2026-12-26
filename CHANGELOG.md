@@ -2,7 +2,7 @@
 
 ## v1.0.0-thunder.1 — 2026-12-27
 
-> **尚未发布（实验性 opt-in 预发布版本）**：`package.json` 的 version 为 `1.0.0-thunder.1`（保持 `private: true`，不发布 npm），但本版尚未上传 GitHub Release；最新 Release 仍是 v0.10.0，v0.11.0–v0.14.0 与本版都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 在 Release 上传前继续指向 v0.10.0。本版只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主的端到端验证**。
+> **已发布为 GitHub Release（实验性 opt-in 预发布版本）**：`package.json` 的 version 为 `1.0.0-thunder.1`（保持 `private: true`，不发布 npm）；对应 GitHub Release 标签 `v1.0.0-thunder.1` 已上传资产 `dsh-smart-budget-1.0.0-thunder.1.tgz`，v0.11.0–v0.14.0 没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版 Release 资产。本版只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
 - **新增实验性 opt-in Thunder 预设（默认关闭，不影响默认行为）**：`/smartbudget thunder on` 显式开启、`/smartbudget thunder off` 可逆关闭；开启状态与引擎开关持久化到插件设置文件（`~/.dsh/storages/smart-budget/settings.json`，可用 `DSH_SMART_BUDGET_SETTINGS_FILE` 覆盖）。默认仍保持 v0.14.0 的 `cachePolicy: 'safe'`、`reasoning.lockedJudge: 'rules'` 与按组路由；未开启时不注册 `thunder_router`、不记 Thunder 账本。**没有上下文压缩、历史/工具结果改写、模型或供应商切换、数据上传，也没有自动硬停。**
 - **统一 `ThunderRuntime` / 控制器**：所有 Thunder 动作经同一运行时；每个决策有 `decisionId`、`taskId`、`phase`（`preflight` / `execute` / `settle`）、`action`（`menu.load` / `menu.drop`、`lane.pick` / `lane.park` / `lane.create`、`stop.warn` / `stop.pause` / `stop.continue`、`budget.grant` / `budget.settle`、`task.outcome`、`schema.switch`（计划/预设真正应用后的结算行，缓存惩罚为估算）等）、`choice`、`reasonCodes`、`estimates`、`actual`、`source`、`applied`、`outcome`。`applied` 严格为 `true` 才表示真的写入了宿主状态，`outcome` 默认 `unknown`。账本按 `ledgerLimit`（默认 40）有界裁剪；`recordUsage` 以去重键（`actualKeys`，256 环）保证同一 usage 只结算一次，并只在那里累加实际花费。`estimates` 与 `actual` 分开；`avoidedSpendEstimateCny` 是 `estimates` 里的「预计避免」估计字段（运行时默认算出 0，离线脚本 H/J 的反事实估计如 J 的 0.0062 只单列在报告汇总），**永不计入 actual / saved / spent / totals**。schema token 按字符 / 3.5 估算（近似），缓存惩罚与额外一步成本按静态价表估算。`assistant/message` 缺可用 `usage` 且 `stopLoss` 开启时，按字符估算（输出 字符 / 3.5、输入取上次已知或当前上下文）以 cache-miss 静态价保守结算一次（`source:'character-estimate'`）；该估算不带 `usage`，不调用 `observeCacheUsage`、不作为 cacheGuard 证据，也不覆盖已测得的命中率基线。
@@ -21,7 +21,7 @@
 
 ## v0.14.0 — 2026-12-27
 
-> **尚未发布**：`package.json` 的 version 已升到 0.14.0（保持 `private: true`，不发布 npm），但本版尚未上传 GitHub Release；最新 Release 仍是 v0.10.0，v0.11.0 / v0.12.0 / v0.13.0 / v0.14.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 在 Release 上传前继续指向 v0.10.0。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
+> **尚未发布**：`package.json` 的 version 已升到 0.14.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；当前最新 Release 为顶部 v1.0.0-thunder.1），v0.11.0 / v0.12.0 / v0.13.0 / v0.14.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 现已指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
 - **右下角「判定」浮层改成一眼能看懂的实时视图**：
   - 点开即重新请求 `GET /smart-budget/auto`；组件本身每 2 秒自动刷新，所以面板开着时也会持续更新，不再只沿用打开前的旧状态。点外面或 Esc 关闭。
@@ -37,7 +37,7 @@
 
 ## v0.13.0 — 2026-12-26
 
-> **尚未发布**：`package.json` 的 version 已升到 0.13.0（保持 `private: true`，不发布 npm），但本版尚未上传 GitHub Release；最新 Release 仍是 v0.10.0，v0.11.0 / v0.12.0 / v0.13.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 在 Release 上传前继续指向 v0.10.0。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
+> **尚未发布**：`package.json` 的 version 已升到 0.13.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；当前最新 Release 为顶部 v1.0.0-thunder.1），v0.11.0 / v0.12.0 / v0.13.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 现已指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
 - **修复 judgeInFlight 泄漏与 hint 异常处理**：
   - `presetFromHint` 用 `try/catch/finally` 包住真实 hint 调用；`judgeHint` 抛出的异常被捕获，`state.presetJudgeError` 记录 `hint judge failed: ...`，HTTP 返回 200 与 `skipped: 'no-model'`、`error`（不再变成 500）。`finally` 仅在 token 匹配时清除 `state.judgeInFlight` 并释放仍持有的预留；成功、解析失败、超时、异常、stale 都会清理，之后同一会话可再次发起 hint。
