@@ -1,4 +1,4 @@
-# 发布说明（dsh-tool-budget）
+# 发布说明（dsh-smart-budget）
 
 这份说明回答一个问题：**怎么把这个插件放上 GitHub 并进入 DSH 插件市场**。
 
@@ -11,7 +11,7 @@
 | 产物 | 位置 |
 | --- | --- |
 | 插件源码与清单 | `index.js`、`package.json`、`cordis.patch.yml`、`locale/`、`icon.svg` |
-| 可发布 tarball | `market/dsh-tool-budget-0.2.0.tgz` |
+| 可发布 tarball | `market/dsh-smart-budget-0.2.0.tgz` |
 | 市场目录条目模板 | `market/entry.yml` |
 | 市场文案（卡片 / PR 正文） | `market/promo.md` |
 | 一键填充仓库信息 | `market/prepare.mjs <你的用户名>` |
@@ -26,7 +26,7 @@
 
 | 字段 | 值 |
 | --- | --- |
-| Repository name | `dsh-tool-budget` |
+| Repository name | `dsh-smart-budget` |
 | Description | 见下方「仓库描述」 |
 | Visibility | Public（市场只收录公开仓库） |
 | Initialize | **全部不勾**（不要 README / .gitignore / license，否则后面上传会冲突） |
@@ -49,7 +49,7 @@ Hides the tool groups a task does not need and picks a reasoning effort per requ
 
 ### 路线 A：网页拖拽（不需要 token）
 
-在仓库页点 **Add file → Upload files**，把 `plugins/dsh-tool-budget/` 目录**里面的**这些东西拖进去：
+在仓库页点 **Add file → Upload files**，把 `plugins/dsh-smart-budget/` 目录**里面的**这些东西拖进去：
 
 ```
 package.json  cordis.patch.yml  index.js  icon.svg  README.md  LICENSE  locale/  test/  market/
@@ -62,7 +62,7 @@ Commit message 填 `feat: initial release v0.2.0`，点 **Commit changes**。
 ### 路线 B：给我一个 token（我全自动）
 
 1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**
-2. Repository access：**Only select repositories** → 选 `dsh-tool-budget`
+2. Repository access：**Only select repositories** → 选 `dsh-smart-budget`
 3. Permissions：**Contents = Read and write**、**Pull requests = Read and write**
 4. Expiration：**7 days**
 5. 把 token 发我
@@ -79,7 +79,7 @@ Commit message 填 `feat: initial release v0.2.0`，点 **Commit changes**。
 | --- | --- |
 | Tag | `v0.2.0` |
 | Title | `v0.2.0 — first release` |
-| Attach | `market/dsh-tool-budget-0.2.0.tgz` |
+| Attach | `market/dsh-smart-budget-0.2.0.tgz` |
 
 **Release notes**
 
@@ -87,7 +87,7 @@ Commit message 填 `feat: initial release v0.2.0`，点 **Commit changes**。
 Hidden tool groups per task, 69.2% average reduction across 20 representative tasks.
 Reasoning effort selected per request (default low), written through the session's own
 model selection. Dispatch guard returns a self-rescue denial for genuinely hidden tools.
-Fails open; ships tool_budget and /toolbudget.
+Fails open; ships smart_budget and /smartbudget.
 ```
 
 ---
@@ -97,7 +97,7 @@ Fails open; ships tool_budget and /toolbudget.
 DSH 没有官方审核制市场。唯一入口是给 [`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 提 PR：
 
 1. fork 那个仓库
-2. 新建 `data/plugins/<你的用户名>__dsh-tool-budget.yml`，内容用 `market/entry.yml`，把 `<owner>` 换成你的用户名、填好图标（GitHub 上的位图 URL，SVG 不被接受）
+2. 新建 `data/plugins/<你的用户名>__dsh-smart-budget.yml`，内容用 `market/entry.yml`，把 `<owner>` 换成你的用户名、填好图标（GitHub 上的位图 URL，SVG 不被接受）
 3. 提交 PR，正文用 `market/promo.md` 里的段落
 
 收录条件：仓库创建满 24 小时、有可运行代码、打了 `dsh-plugin` topic、`dsh.bundle.patch` 存在。

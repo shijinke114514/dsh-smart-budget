@@ -1,4 +1,6 @@
-# dsh-tool-budget（工具预算）
+# dsh-smart-budget（工具预算）
+
+> 曾用名 `dsh-tool-budget`。2026-12-26 更名为 `dsh-smart-budget`，以免与 BeckChiang 的同名插件混淆；工具名、命令、路由和设置目录也一并改名（见 CHANGELOG v0.9.0）。
 
 **小模型先推理，再把每条消息真正需要的东西配好：会话模式、推理等级、工具组。**
 
@@ -33,15 +35,15 @@
 
 ## 工作原理（一条消息的时序）
 
-1. **打字提示**：`client.js` 监听草稿，停顿 350ms 且文本变化就 `POST /tool-budget/auto {sessionId, text}`。
-2. **hint judge**：宿主把实时模式表（`agentPresets.list()`，`chat` 按开关过滤）、6 个工具组的名字与标题、当前模式、上一条消息、这条新消息塞进 prompt；调 `ctx.get('llm').stream({ provider, model: smallJudgeModel(...), reasoningEffort: 'low', maxTokens: 1024, temperature: 0, timeout 20s, purpose: 'tool-budget-mode' })`；收 `text-delta`（JSON）和 `reasoning-delta`（思考）；`parseHintAnswer` 按白名单校验 → `{mode, effort, groups}`。
+1. **打字提示**：`client.js` 监听草稿，停顿 350ms 且文本变化就 `POST /smart-budget/auto {sessionId, text}`。
+2. **hint judge**：宿主把实时模式表（`agentPresets.list()`，`chat` 按开关过滤）、6 个工具组的名字与标题、当前模式、上一条消息、这条新消息塞进 prompt；调 `ctx.get('llm').stream({ provider, model: smallJudgeModel(...), reasoningEffort: 'low', maxTokens: 1024, temperature: 0, timeout 20s, purpose: 'smart-budget-mode' })`；收 `text-delta`（JSON）和 `reasoning-delta`（思考）；`parseHintAnswer` 按白名单校验 → `{mode, effort, groups}`。
 3. **发送前落地**：
    - 推理等级：`warmEfforts` 读声明档位 → `pickEffort` → `agent.model.select({reasoningEffort})`；记 `lastEffortText`。
    - 会话模式：`presetForSession` 读当前；不同 → `agentPresets.select`（首轮前）；被 `agent-preset/locked` 拒 → `recompose(agent.ctx, id)` + `session.append('agent-preset/selected', {agentPreset: id})`；只在不处于开着的回合（`turnBoundaryOf().openTurnStartSeq === null`）时做。
-   - 工具组：`verdictFromGroups` → `setPlan` → `reindex` → `denyFor`（catalog − keep − neverHide − `tool_budget`）→ `agent.ctx.tools.restrict({ deny })`。**必须在发送前做**：实测在 `observe()` 里才设对当轮请求太晚（header 仍是全量）。
+   - 工具组：`verdictFromGroups` → `setPlan` → `reindex` → `denyFor`（catalog − keep − neverHide − `smart_budget`）→ `agent.ctx.tools.restrict({ deny })`。**必须在发送前做**：实测在 `observe()` 里才设对当轮请求太晚（header 仍是全量）。
 4. **收到消息时 `observe()`**（`agent/inbox/inserted` 与 `agent/pre-step`）：同一文本的 `hintDecision` 直接复用；`lastEffortText === text` 就不再写规则等级；工具计划按 `topicGroups` 做「同话题合并、换话题替换」的防抖动。
-5. **运行时兜底**：模型凭记忆调用被隐藏工具 → `tools/pre-execute` 返回带自救指引的拒绝（去调 `tool_budget`）；strict 模式还可拦同参数重复调用（`repeatLimit=2`）。
-6. **逃生口 `tool_budget`**：参数 `tier` / `groups` / `effort`，只增不减、下一步生效；无参数查看当前预算（可见/隐藏组、估算节省、原因、等级来源、模式来源）。`/toolbudget stats|minimal|standard|full|auto|off` 命令同理。
+5. **运行时兜底**：模型凭记忆调用被隐藏工具 → `tools/pre-execute` 返回带自救指引的拒绝（去调 `smart_budget`）；strict 模式还可拦同参数重复调用（`repeatLimit=2`）。
+6. **逃生口 `smart_budget`**：参数 `tier` / `groups` / `effort`，只增不减、下一步生效；无参数查看当前预算（可见/隐藏组、估算节省、原因、等级来源、模式来源）。`/smartbudget stats|minimal|standard|full|auto|off` 命令同理。
 
 ### 兜底规则（仅当 hint 没赶上 / 模型失败时使用；**只管推理等级与工具组，不切模式**）
 
@@ -78,7 +80,7 @@
 
 `mode:'auto'`, `initialTier:'standard'`, `groups`, `tiers`, `neverHide:[]`, `strictness:'standard'`, `minSavingsTokens:0`, `repeatLimit:2`, `repeatExempt`, `autoPreset:true`, `reasoning:{mode:'auto', autoSelect:true, defaultEffort:'low', minEffort:'low', toolFloor:'low', judge:'auto', judgeModel:'', maxJudgeTokens:8, maxJudgePerSession:40}`, `log:false`。
 
-开关持久化在 `~/.dsh/storages/tool-budget/settings.json`：`autoReasoning`、`allowChat`（聊天分支开关，默认 false）。两者互斥：开 `allowChat` 会把 `autoReasoning` 写为 false；再开 `autoReasoning` 会退出聊天分支并写回 `allowChat:false`。
+开关持久化在 `~/.dsh/storages/smart-budget/settings.json`：`autoReasoning`、`allowChat`（聊天分支开关，默认 false）。两者互斥：开 `allowChat` 会把 `autoReasoning` 写为 false；再开 `autoReasoning` 会退出聊天分支并写回 `allowChat:false`。
 
 ## 限制
 
@@ -91,7 +93,7 @@
 
 ## 文件
 
-- `index.js`（宿主，~2300 行）：hint judge、模式/等级/工具组落地、`observe`、`tool_budget` 工具、`/toolbudget` 命令、`/tool-budget/auto` 路由。
+- `index.js`（宿主，~2300 行）：hint judge、模式/等级/工具组落地、`observe`、`smart_budget` 工具、`/smartbudget` 命令、`/smart-budget/auto` 路由。
 - `client.js`（浏览器端，无构建）：`自动推理` 开关组件 + `聊天模式/判定` 组件 + 注入 CSS（两栏布局、等宽按钮格、滚动条、悬浮面板）。
 - `locale/zh.json`、`locale/en.json`：插件管理器的标题与简介。
 - `test/`：`budget` / `auto-switch` / `preset` / `package` 四套离线测试。

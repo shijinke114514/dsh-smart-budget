@@ -1,23 +1,23 @@
 /* global window, fetch */
 /**
- * Client half of dsh-tool-budget.
+ * Client half of dsh-smart-budget.
  *
  * Composer toolbar layout:
  *   row 1:  [自动推理 switch]                      (order 25, beside AI 控制电脑)
  *   row 2:  [聊天模式 switch] [判定 … chip ▸]      (order 26, wrapped below)
  *
  * The host owns both switch values (persisted in a user-level file) and the
- * last judge decision, served on `/tool-budget/auto`: GET reads, POST
+ * last judge decision, served on `/smart-budget/auto`: GET reads, POST
  * { auto: boolean } / { allowChat: boolean } writes, POST { sessionId, text }
  * is the typing hint for the judge. Plain lazy factory, no build step.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-tool-budget',
+  id: 'dsh-smart-budget',
   factory(require) {
     const React = require('react')
     const ReactDOM = require('react-dom')
     const h = React.createElement
-    const ENDPOINT = '/tool-budget/auto'
+    const ENDPOINT = '/smart-budget/auto'
 
     const CSS = [
       // Same metrics as the "AI 控制电脑" pill beside it (13px/500 on a 20px line box, 28px tall, 8px radius).
@@ -185,7 +185,7 @@ window.__ModuleLoader__.load({
           'aria-checked': autoOn,
           'aria-label': autoAria,
           'aria-busy': busy ? 'true' : undefined,
-          'data-tool-budget-auto': state.phase,
+          'data-smart-budget-auto': state.phase,
           title: autoTitle,
           disabled: !ready,
           onClick: toggleAuto,
@@ -337,7 +337,7 @@ window.__ModuleLoader__.load({
             'aria-checked': chatOn,
             'aria-label': chatAria,
             'aria-busy': busy ? 'true' : undefined,
-            'data-tool-budget-chat': state.phase,
+            'data-smart-budget-chat': state.phase,
             title: chatTitle,
             disabled: !ready,
             onClick: toggleChat,
@@ -370,7 +370,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.input.left', function () {
           return ctx.slots.register({
             name: 'conversation.input.left',
-            id: 'tool-budget-auto',
+            id: 'smart-budget-auto',
             // Right after the "AI 控制电脑" control (windows-mcp-computer-use, order 24).
             order: 25,
             label: '自动推理 / Auto reasoning',
@@ -379,7 +379,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.input.left', function () {
           return ctx.slots.register({
             name: 'conversation.input.left',
-            id: 'tool-budget-decision',
+            id: 'smart-budget-decision',
             order: 26,
             label: '聊天模式与判定 / Chat & judge decision',
           }, ChatAndDecision)

@@ -1,6 +1,6 @@
 {
-  "name": "dsh-tool-budget",
-  "version": "0.8.2",
+  "name": "dsh-smart-budget",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Small-model judge for DeepSeek Harness: it thinks first, then decides each message's session mode, reasoning effort and visible tool groups before send. Session mode is chosen by the model only, never by a keyword table; chat is a separate opt-in branch switch that pauses auto reasoning. The 2x3 composer shelf holds the 自动推理 switch, the 聊天模式 branch and a 判定 chip whose floating panel shows the model's reasoning text, its choice and the judge's priority order. Controlled A/B on the same task: 58% fewer prompt tokens and ~90% lower cost.",
@@ -49,11 +49,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/shijinke114514/dsh-tool-budget.git"
+    "url": "https://github.com/shijinke114514/dsh-smart-budget.git"
   },
-  "homepage": "https://github.com/shijinke114514/dsh-tool-budget#readme",
+  "homepage": "https://github.com/shijinke114514/dsh-smart-budget#readme",
   "bugs": {
-    "url": "https://github.com/shijinke114514/dsh-tool-budget/issues"
+    "url": "https://github.com/shijinke114514/dsh-smart-budget/issues"
   },
   "author": "shijinke114514"
 }

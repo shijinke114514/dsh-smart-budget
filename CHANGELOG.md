@@ -1,5 +1,12 @@
 # 变更记录
 
+## v0.9.0 — 2026-12-26
+
+- **改名为 dsh-smart-budget**（原 dsh-tool-budget），避免与 BeckChiang 的同名插件 dsh-tool-budget（npm 包名相同、工具名和路由前缀相同）冲突。GitHub 仓库改名为 shijinke114514/dsh-smart-budget；市场条目换新名重新提 PR。
+- 随之改名的对外标识：工具 `smart_budget`（原 `tool_budget`）、命令 `/smartbudget`（原 `/toolbudget`）、HTTP 路由 `/smart-budget/auto`（原 `/tool-budget/auto`）、设置目录 `~/.dsh/storages/smart-budget`、环境变量 `DSH_SMART_BUDGET_SETTINGS_FILE`、组合包 id `smart-budget`、客户端槽位 `smart-budget-auto` / `smart-budget-decision`。
+- 功能与 v0.8.2 一致（小模型判定会话模式/推理等级/工具组、聊天模式独立分支开关、2×3 输入框左栏、判定浮层）。
+- 老用户迁移：卸载旧组合包后安装 `dsh-smart-budget`；旧设置文件不迁移（自动推理开关默认开启，聊天分支默认关）。旧仓库与 v0.8.2 及更早的 Release 仍保留，但不再更新。
+
 ## v0.8.2 — 2026-12-26
 
 - **聊天模式改成独立分支开关**（不再是「允许自动判定选 chat」的权限开关）：

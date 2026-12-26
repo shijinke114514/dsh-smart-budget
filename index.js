@@ -1,5 +1,5 @@
 /**
- * dsh-tool-budget — keep only the tool groups the current task actually needs.
+ * dsh-smart-budget — keep only the tool groups the current task actually needs.
  *
  * Why this exists: every tool a session can see is re-sent as a schema on every
  * model request. A profile with search, office, a motion-graphics MCP, desktop,
@@ -25,8 +25,8 @@
  *   2. Everything fails open. Any error leaves the session with its full tool
  *      set rather than a broken one.
  *
- * Escape hatch: `tool_budget` is always visible and always callable. The model
- * can raise its own budget; the user can pin one with `/toolbudget`.
+ * Escape hatch: `smart_budget` is always visible and always callable. The model
+ * can raise its own budget; the user can pin one with `/smartbudget`.
  */
 
 import { homedir } from 'node:os'
@@ -34,18 +34,18 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** The one tool this plugin registers. It is never hidden, so it is always a way back. */
-const GATE_TOOL = 'tool_budget'
+const GATE_TOOL = 'smart_budget'
 
 /**
  * Where the sidebar switch keeps its position. A plugin-owned file, not the
  * user's cordis.patch.yml: this is a runtime preference, not composition.
- * `DSH_TOOL_BUDGET_SETTINGS_FILE` exists so tests never touch the real file.
+ * `DSH_SMART_BUDGET_SETTINGS_FILE` exists so tests never touch the real file.
  */
 function autoSettingsFile() {
-  const override = typeof process.env.DSH_TOOL_BUDGET_SETTINGS_FILE === 'string'
-    ? process.env.DSH_TOOL_BUDGET_SETTINGS_FILE
+  const override = typeof process.env.DSH_SMART_BUDGET_SETTINGS_FILE === 'string'
+    ? process.env.DSH_SMART_BUDGET_SETTINGS_FILE
     : ''
-  return override !== '' ? override : join(homedir(), '.dsh', 'storages', 'tool-budget', 'settings.json')
+  return override !== '' ? override : join(homedir(), '.dsh', 'storages', 'smart-budget', 'settings.json')
 }
 
 function readSettingsFile() {
@@ -829,7 +829,7 @@ export function apply(ctx, rawConfig) {
 
   const warn = (message) => {
     try {
-      if (config.log) ctx.logger?.warn?.(`dsh-tool-budget: ${message}`)
+      if (config.log) ctx.logger?.warn?.(`dsh-smart-budget: ${message}`)
     } catch { /* logging must never break the gate */ }
   }
 
@@ -1287,7 +1287,7 @@ export function apply(ctx, rawConfig) {
           maxTokens: config.reasoning.maxJudgeTokens,
           temperature: 0,
           signal: controller.signal,
-          purpose: 'tool-budget-judge',
+          purpose: 'smart-budget-judge',
         })) {
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
           if (chunk?.type === 'finish') break
@@ -1506,7 +1506,7 @@ export function apply(ctx, rawConfig) {
           maxTokens: 1024,
           temperature: 0,
           signal: controller.signal,
-          purpose: 'tool-budget-mode',
+          purpose: 'smart-budget-mode',
         })) {
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
           else if (chunk?.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text
@@ -2028,7 +2028,7 @@ export function apply(ctx, rawConfig) {
             ].filter((line) => line !== '').join(' '),
           }
         },
-      }), 'dsh-tool-budget: gate tool')
+      }), 'dsh-smart-budget: gate tool')
       gateRegistered = true
     }
   } catch (error) {
@@ -2172,7 +2172,7 @@ export function apply(ctx, rawConfig) {
       try { release(agent) } catch { /* best effort */ }
     }
     live.clear()
-  }, 'dsh-tool-budget: restrictions')
+  }, 'dsh-smart-budget: restrictions')
 
   // Adopt agents that already exist when this plugin loads into a live profile.
   try {
@@ -2252,7 +2252,7 @@ export function apply(ctx, rawConfig) {
     ctx.inject(['webServer'], (scoped) => {
       scoped.effect(() => scoped.webServer.register({
         kind: 'exact',
-        path: '/tool-budget/auto',
+        path: '/smart-budget/auto',
         async handler(req, res) {
           const send = (status, body) => {
             res.statusCode = status
@@ -2314,20 +2314,20 @@ export function apply(ctx, rawConfig) {
             try { send(500, { error: String(error) }) } catch { /* response already closed */ }
           }
         },
-      }), 'dsh-tool-budget: auto-reasoning switch route')
+      }), 'dsh-smart-budget: auto-reasoning switch route')
     })
   } catch (error) {
     warn(`auto-reasoning route registration failed: ${String(error)}`)
   }
 
   /* ---------------------------------------------------------------- *
-   * /toolbudget
+   * /smartbudget
    * ---------------------------------------------------------------- */
 
   try {
     ctx.inject(['commands'], (scoped) => {
       scoped.effect(() => scoped.commands.register({
-        name: 'toolbudget',
+        name: 'smartbudget',
         description: 'Show, pin, or audit this session\'s tool budget (stats, minimal, standard, full, auto, off).',
         input: { hint: 'stats | minimal | standard | full | auto | off' },
         handler(invocation) {
@@ -2391,7 +2391,7 @@ export function apply(ctx, rawConfig) {
                 `小模型判定开销 judge cost: ~${Math.round(state.judgeChars / 3.5)} tokens（累计，含输入与输出）`,
                 '',
                 '估算按 schema 字符数 / 3.5 折算，用于比较多少，不等于真实账单。',
-                'Usage: /toolbudget [stats] | minimal | standard | full | auto | off',
+                'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
               ].join('\n'),
             }
           }
@@ -2408,11 +2408,11 @@ export function apply(ctx, rawConfig) {
           if (ptcOnly()) lines.push('This session runs tools through run_code, where per-tool hiding does not apply.')
           lines.push(
             '',
-            'Usage: /toolbudget [stats] | minimal | standard | full | auto | off',
+            'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
           )
           return { kind: 'success', text: lines.join('\n') }
         },
-      }), 'dsh-tool-budget: /toolbudget')
+      }), 'dsh-smart-budget: /smartbudget')
     })
   } catch (error) {
     warn(`command registration failed: ${String(error)}`)
