@@ -1,8 +1,8 @@
 # 变更记录
 
-## v0.10.0 — 2026-12-26（本地，未发布）
+## v0.10.0 — 2026-12-26
 
-> 仅本地打包，尚未创建 GitHub Release / 未上架市场；`package.json` 保持 `private: true`，不发布 npm。
+> 发布物：GitHub Release v0.10.0 的 `dsh-smart-budget-0.10.0.tgz`；`package.json` 保持 `private: true`，不发布 npm。
 
 - **新增缓存优先策略 `cachePolicy`，默认 `'safe'`**：
   - 首次真实 turn 的 hint 决定首轮工具组、会话预设与推理等级，发送前生效；没有 hint 时工具组与推理等级由本地规则兜底，会话预设保持当前值；首轮不做回本检查。
