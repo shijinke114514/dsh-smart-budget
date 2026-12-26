@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "智能预算",
-    "description": "小模型先推理再决定：每条消息的会话模式、推理等级、可见工具组。默认用 deepseek-flash 在打字停顿后先思考、再输出一行 JSON，一次定三项；发送前落地（新会话 select、已开会话 recompose、model.select、tools.restrict）。会话模式只由模型判定，不靠关键词表：模型没赶上或输出不合法时保持当前模式不乱切；推理等级与工具组才由本地规则兜底，失败开放。输入框左半边是 2×3 按钮格：「自动推理」总开关（自动分支，判定永远不选聊天模式）、「聊天模式」独立分支开关（打开=本会话立即切到聊天模式并让自动推理失效；关闭=回自动推理分支并恢复之前的预设）、「判定」标签（点开看模型思考原文、模式/等级/工具组与判定优先级，悬浮在按钮上方）；右半边是固定高度可滚动的输入区。实测同一任务开插件比关插件省 58% prompt token、约 90% 费用。smart_budget 工具可随时放出工具组，/smartbudget stats 看统计与开关状态。"
+    "description": "面向 DeepSeek Harness 的缓存优先工具预算插件：隐藏当前任务用不到的整组工具 schema，少占 prompt；打字停顿后由小模型（默认 deepseek-flash、low 推理）给出推理等级、可见工具组与会话预设建议，发送前生效。默认 cachePolicy 'safe'：首次真实 turn 后锁定工具 schema 与会话预设，后续消息不按话题自动切换；只有显式操作（smart_budget、/smartbudget、聊天模式开关、新会话或显式 cachePolicy 'dynamic'）才可能重评，同一 turn 内不切。切回按缓存成本设门槛：默认 minSavingsTokens 'auto'、paybackTurns 8，只有预计净收益 > 0 才落地。hint judge 默认每轮最多 1 次、按文本去重缓存，hint 与 effort judge 共用每会话 40 次上限（缓存命中不占预算），usage 费用入账并计入净省钱口径。输入框保留「自动推理」开关、「聊天模式」独立分支开关和「判定」标签（浮层显示模型思考原文、选择与判定优先级）。smart_budget 可按需放出工具组，/smartbudget stats 看计数、judge 费用与开关状态。仅通过 GitHub Release 的 tgz 安装（package.json 为 private，不发布 npm）。"
   }
 }
