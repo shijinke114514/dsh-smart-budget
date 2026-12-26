@@ -1,21 +1,25 @@
 {
   "name": "dsh-smart-budget",
-  "version": "0.10.0",
+  "version": "1.0.0-thunder.1",
   "private": true,
   "type": "module",
-  "description": "Cache-first tool-budget plugin for DeepSeek Harness: hides the tool groups a task does not need so their schemas stop costing prompt tokens, and lets a small model judge suggest reasoning effort, tool groups and the session preset. Default cachePolicy 'safe' locks the tool schema and preset after the first real turn, so later messages do not churn the prompt cache; switching back is gated by a cache-cost payback threshold (minSavingsTokens 'auto', paybackTurns 8). Judge calls are throttled per turn and per session, deduplicated by text, and billed into the net-savings accounting. smart_budget reveals groups on demand; /smartbudget stats shows counters, judge cost and switch state.",
+  "description": "A friendly spending helper for DeepSeek Harness: before each request it tucks away tool manuals this turn does not need, so the model carries less; once things are arranged it tries to keep them stable and preserve prompt-cache discounts. It works out of the box. The \"Savings Notebook\" under the input box explains in plain words how much was not read, the estimated saving, and what the optional helper model cost. The experimental Thunder switch is off by default: it can offer a thin tool menu and gently warn about repeated calls or spinning in place, but it never hard-stops tools or the model, never compacts chats, rewrites history or switches models. All money figures are static-price estimates, not an official bill. See GUIDE.md for the detailed walkthrough (Chinese).",
   "license": "MIT",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./thunder": "./thunder.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
+    "thunder.js",
     "cordis.patch.yml",
+    "docs/THUNDER_API_AUDIT.md",
+    "GUIDE.md",
     "locale/*.json",
     "icon.svg",
     "README.md",
@@ -37,7 +41,10 @@
     "省 token",
     "上下文",
     "工具",
-    "按需加载"
+    "按需加载",
+    "thunder",
+    "budget",
+    "task-cost"
   ],
   "dsh": {
     "bundle": {
