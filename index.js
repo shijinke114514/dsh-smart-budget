@@ -19,11 +19,22 @@
  *   visible groups = tier baseline  ∪  groups the message talks about
  *
  * Two deliberate constraints:
- *   1. The visible set only grows after the first classification. Changing it
- *      invalidates the provider's prompt-prefix cache from the first changed
- *      schema, so a per-request shuffle can cost more than it saves.
- *   2. Everything fails open. Any error leaves the session with its full tool
- *      set rather than a broken one.
+ *   1. Cache first: the default `cachePolicy: 'safe'` allows ONE decision on the
+ *      first real turn (before any provider prompt cache exists) and then locks
+ *      the tool table/preset for the rest of the session (`state.cacheLocked`).
+ *      Changing the tool set or preset invalidates the prompt-prefix cache from
+ *      the first changed schema, so after the lock those changes are only
+ *      applied by an explicit user/model switch that is queued for the next
+ *      turn and must pass the payback estimate (`computeSwitchDecision`, with
+ *      `minSavingsTokens: 'auto'` by default). Reasoning effort can still move
+ *      per message because it does not touch the cached prefix.
+ *      `cachePolicy: 'dynamic'` opts back into the old per-message topic/preset
+ *      switching for benchmark comparison.
+ *   2. Everything fails open. Any error leaves the session with its current tool
+ *      set rather than a broken one; a hint answer that cannot be parsed never
+ *      changes anything. Judge calls are throttled per turn, deduplicated in a
+ *      bounded LRU, capped per session and billed from real usage when the model
+ *      reports it (otherwise estimated).
  *
  * Escape hatch: `smart_budget` is always visible and always callable. The model
  * can raise its own budget; the user can pin one with `/smartbudget`.
@@ -288,6 +299,20 @@ const STRUCTURE_SIGNALS = [
 /** Connecting words that reveal several sub-tasks in one request (GAIA L2/L3). */
 const MULTI_PART = /并且|然后|同时|另外|以及|接着|还要|再帮我|顺便|\n\s*\d[.、)]/g
 
+/** Built-in list price, CNY per 1M tokens. DeepSeek public pricing: cache hit
+ * input 0.2, cache miss input 2.0, output 3.0 (10x hit/miss spread). */
+const DEFAULT_PRICING = Object.freeze({
+  currency: 'CNY',
+  cacheHitPerM: 0.2,
+  cacheMissPerM: 2,
+  outputPerM: 3,
+})
+const DEFAULT_PAYBACK_TURNS = 8
+const CACHE_POLICIES = ['safe', 'dynamic']
+const DEFAULT_JUDGE_LOG_LIMIT = 20
+const DEFAULT_JUDGE_CACHE_SIZE = 32
+const DEFAULT_MAX_JUDGE_PER_TURN = 1
+
 const DEFAULTS = {
   mode: 'auto',
   initialTier: 'standard',
@@ -295,12 +320,21 @@ const DEFAULTS = {
   tiers: DEFAULT_TIERS,
   neverHide: [],
   strictness: 'standard',
+  // Cache-first tool planning. 'safe' (default) allows one real first-turn
+  // decision, then locks the tool schema/preset so the provider prefix cache
+  // stays valid. 'dynamic' restores the legacy per-turn switching path and is
+  // kept for A/B benchmarking.
+  cachePolicy: 'safe',
+  pricing: { ...DEFAULT_PRICING },
+  paybackTurns: DEFAULT_PAYBACK_TURNS,
   // Off by default. It was meant to avoid churn in tiny profiles, but a
   // session created before the registry finishes registering tools reads as
   // "saves almost nothing", flips the plan to full, and the monotone union
   // then pins it there for the rest of the session. Opt in only if you know
   // your tool catalog is always warm.
-  minSavingsTokens: 0,
+  // 'auto' = only switch when the prefix-cache payback model says it pays off.
+  // A number is an explicit minimum saved-schema floor; 0 disables thresholds.
+  minSavingsTokens: 'auto',
   repeatLimit: 2,
   repeatExempt: DEFAULT_REPEAT_EXEMPT,
   // Let the plugin pick the conversation mode (agent preset) for a session's
@@ -323,12 +357,29 @@ const DEFAULTS = {
     judge: 'auto',
     judgeModel: '',
     maxJudgeTokens: 8,
+    maxJudgePerTurn: DEFAULT_MAX_JUDGE_PER_TURN,
     maxJudgePerSession: 40,
+    judgeCacheSize: DEFAULT_JUDGE_CACHE_SIZE,
+    judgeLogLimit: DEFAULT_JUDGE_LOG_LIMIT,
   },
   log: false,
 }
 
 export const inject = ['tools']
+// New pure helpers are also named exports for offline consumers; the full test
+// surface (including the legacy helpers) stays available via `__testing`.
+export {
+  computeSwitchDecision,
+  estimateContextTokens,
+  judgeCost,
+  extractUsage,
+  normalizeUsage,
+  normalizePricing,
+  estimateUsageText,
+  hashText,
+  normalizeJudgeText,
+  judgeCacheKey,
+}
 
 /* ------------------------------------------------------------------ *
  * config normalization
@@ -356,6 +407,22 @@ function mergeTiers(base, override, groupKeys) {
   return out
 }
 
+function nonNegativeNumber(value, fallback) {
+  return Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+function normalizePricing(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {}
+  return {
+    currency: typeof input.currency === 'string' && input.currency.trim() !== ''
+      ? input.currency.trim()
+      : DEFAULT_PRICING.currency,
+    cacheHitPerM: nonNegativeNumber(input.cacheHitPerM, DEFAULT_PRICING.cacheHitPerM),
+    cacheMissPerM: nonNegativeNumber(input.cacheMissPerM, DEFAULT_PRICING.cacheMissPerM),
+    outputPerM: nonNegativeNumber(input.outputPerM, DEFAULT_PRICING.outputPerM),
+  }
+}
+
 function normalizeConfig(raw) {
   const input = raw && typeof raw === 'object' ? raw : {}
   const groups = mergeGroups(DEFAULTS.groups, input.groups)
@@ -369,6 +436,11 @@ function normalizeConfig(raw) {
   const minSavingsTokens = Number.isFinite(input.minSavingsTokens) && input.minSavingsTokens >= 0
     ? input.minSavingsTokens
     : DEFAULTS.minSavingsTokens
+  const cachePolicy = input.cachePolicy === 'dynamic' ? 'dynamic' : 'safe'
+  const pricing = normalizePricing(input.pricing)
+  const paybackTurns = Number.isFinite(input.paybackTurns) && input.paybackTurns >= 0
+    ? Math.floor(input.paybackTurns)
+    : DEFAULTS.paybackTurns
   const repeatLimit = Number.isFinite(input.repeatLimit) && input.repeatLimit >= 1
     ? Math.floor(input.repeatLimit)
     : DEFAULTS.repeatLimit
@@ -390,9 +462,18 @@ function normalizeConfig(raw) {
     maxJudgeTokens: Number.isFinite(reasoningInput.maxJudgeTokens) && reasoningInput.maxJudgeTokens >= 1
       ? Math.floor(reasoningInput.maxJudgeTokens)
       : DEFAULTS.reasoning.maxJudgeTokens,
+    maxJudgePerTurn: Number.isFinite(reasoningInput.maxJudgePerTurn) && reasoningInput.maxJudgePerTurn >= 0
+      ? Math.floor(reasoningInput.maxJudgePerTurn)
+      : DEFAULTS.reasoning.maxJudgePerTurn,
     maxJudgePerSession: Number.isFinite(reasoningInput.maxJudgePerSession) && reasoningInput.maxJudgePerSession >= 0
       ? Math.floor(reasoningInput.maxJudgePerSession)
       : DEFAULTS.reasoning.maxJudgePerSession,
+    judgeCacheSize: Number.isFinite(reasoningInput.judgeCacheSize) && reasoningInput.judgeCacheSize >= 0
+      ? Math.floor(reasoningInput.judgeCacheSize)
+      : DEFAULTS.reasoning.judgeCacheSize,
+    judgeLogLimit: Number.isFinite(reasoningInput.judgeLogLimit) && reasoningInput.judgeLogLimit >= 1
+      ? Math.floor(reasoningInput.judgeLogLimit)
+      : DEFAULTS.reasoning.judgeLogLimit,
   }
   return {
     mode,
@@ -402,6 +483,9 @@ function normalizeConfig(raw) {
     groupKeys,
     neverHide: Array.isArray(input.neverHide) ? input.neverHide.filter((name) => typeof name === 'string') : [],
     strictness,
+    cachePolicy,
+    pricing,
+    paybackTurns,
     minSavingsTokens,
     repeatLimit,
     repeatExempt: Array.isArray(input.repeatExempt)
@@ -789,6 +873,293 @@ function estimateTokens(definition) {
 }
 
 /* ------------------------------------------------------------------ *
+ * cache-first helpers: usage, pricing, payback, judge accounting
+ * ------------------------------------------------------------------ */
+
+function firstFinite(...values) {
+  for (const value of values) if (typeof value === 'number' && Number.isFinite(value)) return value
+  return undefined
+}
+
+/** Normalize the various provider usage shapes into one TokenUsage-like object. */
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const inputRaw = firstFinite(
+    raw.inputTokens, raw.promptTokens, raw.input_tokens, raw.prompt_tokens,
+    raw.promptTokenCount, raw.inputTokenCount,
+  )
+  const outputRaw = firstFinite(
+    raw.outputTokens, raw.completionTokens, raw.output_tokens, raw.completion_tokens,
+    raw.candidatesTokenCount, raw.outputTokenCount,
+  )
+  const cacheRead = firstFinite(
+    raw.cacheReadTokens, raw.cache_read_input_tokens, raw.cacheReadInputTokens,
+    raw.cache_read_tokens, raw.prompt_cache_hit_tokens, raw.cachedTokens, raw.cached_tokens,
+  )
+  const cacheWrite = firstFinite(
+    raw.cacheWriteTokens, raw.cache_creation_input_tokens, raw.cacheWriteInputTokens,
+    raw.cache_write_tokens, raw.cache_creation_tokens,
+  )
+  const reasoning = firstFinite(raw.reasoningTokens, raw.reasoning_tokens, raw.reasoningTokenCount)
+  const total = firstFinite(raw.totalTokens, raw.total_tokens, raw.totalTokenCount)
+  if (inputRaw === undefined && outputRaw === undefined && total === undefined
+    && cacheRead === undefined && cacheWrite === undefined) return undefined
+  const extraCacheRead = cacheRead ?? 0
+  const extraCacheWrite = cacheWrite ?? 0
+  let input = inputRaw ?? 0
+  // Some providers report prompt tokens as uncached only and expose cache hits
+  // separately; in that case add them back to obtain total input tokens.
+  let inputTokens
+  if (inputRaw !== undefined) {
+    inputTokens = extraCacheRead > input ? input + extraCacheRead + extraCacheWrite : input
+  } else {
+    inputTokens = extraCacheRead + extraCacheWrite
+  }
+  const outputTokens = outputRaw ?? 0
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: total ?? (inputTokens + outputTokens),
+    cacheReadTokens: extraCacheRead,
+    cacheWriteTokens: extraCacheWrite,
+    reasoningTokens: reasoning ?? 0,
+  }
+}
+
+/** Find a usage object in an llm.stream chunk, final value, or response. */
+function extractUsage(value, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 3) return undefined
+  const direct = normalizeUsage(value)
+  // A bare token-usage object has no nested containers; only trust it when it
+  // actually carries at least one recognized field.
+  if (direct) return direct
+  for (const key of ['usage', 'tokenUsage', 'token_usage']) {
+    if (value[key] && typeof value[key] === 'object') {
+      const found = normalizeUsage(value[key])
+      if (found) return found
+    }
+  }
+  for (const key of ['message', 'result', 'response', 'final', 'output', 'data', 'chunk', 'delta']) {
+    if (value[key] && typeof value[key] === 'object') {
+      const found = extractUsage(value[key], depth + 1)
+      if (found) return found
+    }
+  }
+  return undefined
+}
+
+/** Character-based fallback when the provider gives no usage at all. */
+function estimateUsageText(prompt, answer) {
+  const p = typeof prompt === 'string' ? prompt.length : 0
+  const a = typeof answer === 'string' ? answer.length : 0
+  return {
+    inputTokens: Math.max(0, Math.round(p / 3.5)),
+    outputTokens: Math.max(0, Math.round(a / 3.5)),
+    totalTokens: Math.max(0, Math.round(p / 3.5) + Math.round(a / 3.5)),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    source: 'estimated',
+  }
+}
+
+/**
+ * Judge cost model (same table as the main model), price per 1M tokens:
+ *   cost = (missInput * cacheMissPerM
+ *         + cacheRead * cacheHitPerM
+ *         + cacheWrite * cacheMissPerM
+ *         + output * outputPerM) / 1e6
+ * where missInput = max(0, inputTokens - cacheReadTokens - cacheWriteTokens).
+ */
+function judgeCost(rawUsage, rawPricing) {
+  const usage = normalizeUsage(rawUsage) ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  const pricing = normalizePricing(rawPricing)
+  const inputTokens = usage.inputTokens
+  const cacheReadTokens = Math.min(usage.cacheReadTokens, inputTokens)
+  const cacheWriteTokens = Math.min(usage.cacheWriteTokens, Math.max(0, inputTokens - cacheReadTokens))
+  const missTokens = Math.max(0, inputTokens - cacheReadTokens - cacheWriteTokens)
+  const outputTokens = usage.outputTokens
+  const cost = (
+    missTokens * pricing.cacheMissPerM
+    + cacheReadTokens * pricing.cacheHitPerM
+    + cacheWriteTokens * pricing.cacheMissPerM
+    + outputTokens * pricing.outputPerM
+  ) / 1e6
+  return {
+    cost,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    missTokens,
+    outputTokens,
+    currency: pricing.currency,
+  }
+}
+
+function normalizeJudgeText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function hashText(text) {
+  const value = String(text ?? '')
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+function judgeCacheKey(normalizedText, model) {
+  return `${normalizedText}\u0000${model}`
+}
+
+function contentChars(value) {
+  if (typeof value === 'string') return value.length
+  if (!Array.isArray(value)) return 0
+  let chars = 0
+  for (const part of value) {
+    if (typeof part === 'string') { chars += part.length; continue }
+    if (part && typeof part === 'object' && typeof part.text === 'string') chars += part.text.length
+  }
+  return chars
+}
+
+function messagesChars(messages) {
+  if (!Array.isArray(messages)) return 0
+  let chars = 0
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    chars += contentChars(message.content)
+    if (typeof message.text === 'string') chars += message.text.length
+    if (message.content === undefined && message.parts !== undefined) chars += contentChars(message.parts)
+    // Tool-call arguments are part of the prompt prefix too.
+    if (Array.isArray(message.tool_calls)) {
+      for (const call of message.tool_calls) {
+        try { chars += JSON.stringify(call).length } catch { /* ignore */ }
+      }
+    }
+  }
+  return chars
+}
+
+/**
+ * Estimate the current prompt prefix in tokens.
+ * Inputs (all optional):
+ *   usage: a TokenUsage-shaped object (real usage wins when inputTokens > 0);
+ *   messages/texts/text/chars: history text for the character fallback;
+ *   schemaTokens: token cost of the OLD schema already in the prefix;
+ *   systemTokens: extra system prompt tokens (default 0).
+ * When usage.inputTokens is available it already includes the old schema, so
+ * the result is max(usage.inputTokens, schemaTokens); otherwise the result is
+ * round(chars / 3.5) + systemTokens + schemaTokens.
+ */
+function estimateContextTokens(input = {}) {
+  const options = input && typeof input === 'object' ? input : {}
+  const schemaTokens = nonNegativeNumber(Number(options.schemaTokens), 0)
+  const systemTokens = nonNegativeNumber(Number(options.systemTokens), 0)
+  const usage = normalizeUsage(options.usage)
+  if (usage && usage.inputTokens > 0) return Math.round(Math.max(usage.inputTokens, schemaTokens))
+  let chars = 0
+  if (Array.isArray(options.messages)) chars = messagesChars(options.messages)
+  else if (Array.isArray(options.texts)) chars = options.texts.reduce((sum, item) => sum + (typeof item === 'string' ? item.length : 0), 0)
+  else if (typeof options.text === 'string') chars = options.text.length
+  else if (typeof options.chars === 'number' && Number.isFinite(options.chars)) chars = Math.max(0, options.chars)
+  return Math.round(chars / 3.5) + systemTokens + schemaTokens
+}
+
+/**
+ * Payback model for changing the tool schema / preset prefix.
+ *
+ * Switching invalidates the cached old prefix: contextTokens - oldSchemaTokens
+ * plus the OLD schema must be re-read at the cache-miss price instead of the
+ * cache-hit price (delta = miss - hit), and the NEW schema is seen for the
+ * first time at the miss price. Every later request is cheaper by the schema
+ * difference at the hit price. In the same currency unit (per 1M tokens):
+ *
+ *   costOfSwitch = (nonSchemaContext + newSchemaTokens) * delta
+ *   savings      = remainingRequests * savedTokens * hit
+ *   netBenefit   = savings - costOfSwitch          (CNY, already / 1e6)
+ *   breakEvenSavedTokens = ceil((nonSchema + oldSchema) * delta / (R*hit + delta))
+ *                          (solved from netBenefit > 0 with new = old - saved)
+ *
+ * contextTokens INCLUDES oldSchemaTokens; messages/usage are optional inputs
+ * for estimateContextTokens inside this pure function.
+ * pure options: savedTokens, oldSchemaTokens, newSchemaTokens, contextTokens,
+ * remainingRequests (or paybackTurns), pricing, minSavingsTokens, messages,
+ * texts, text, chars, systemTokens.
+ */
+function computeSwitchDecision(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const pricing = normalizePricing(opts.pricing)
+  const oldSchema = Math.max(0, Number.isFinite(opts.oldSchemaTokens) ? opts.oldSchemaTokens : 0)
+  const savedRaw = Number.isFinite(opts.savedTokens)
+    ? opts.savedTokens
+    : (Number.isFinite(opts.newSchemaTokens) ? oldSchema - Math.max(0, opts.newSchemaTokens) : 0)
+  const newSchema = Number.isFinite(opts.newSchemaTokens)
+    ? Math.max(0, opts.newSchemaTokens)
+    : Math.max(0, oldSchema - savedRaw)
+  const saved = Math.max(0, savedRaw)
+  const remainingRaw = firstFinite(opts.remainingRequests, opts.paybackTurns)
+  const remainingRequests = remainingRaw === undefined ? DEFAULT_PAYBACK_TURNS : Math.max(0, remainingRaw)
+  const contextTokens = Number.isFinite(opts.contextTokens)
+    ? Math.max(0, opts.contextTokens)
+    : (oldSchema + estimateContextTokens({
+      usage: opts.usage,
+      messages: opts.messages,
+      texts: opts.texts,
+      text: opts.text,
+      chars: opts.chars,
+      systemTokens: opts.systemTokens,
+    }))
+  const delta = Math.max(0, pricing.cacheMissPerM - pricing.cacheHitPerM)
+  const nonSchema = Math.max(0, contextTokens - oldSchema)
+  // per-token amounts first, then convert to currency by /1e6
+  const costOfSwitch = ((nonSchema + newSchema) * delta) / 1e6
+  const savings = (remainingRequests * saved * pricing.cacheHitPerM) / 1e6
+  const netBenefit = savings - costOfSwitch
+  let breakEvenSavedTokens
+  if (delta === 0) breakEvenSavedTokens = 0
+  else {
+    const denom = remainingRequests * pricing.cacheHitPerM + delta
+    const numer = (nonSchema + oldSchema) * delta
+    breakEvenSavedTokens = denom <= 0 ? Infinity : (numer <= 0 ? 0 : Math.floor(numer / denom) + 1)
+  }
+  const floor = Number.isFinite(opts.minSavingsTokens) && opts.minSavingsTokens > 0 ? opts.minSavingsTokens : 0
+  let reason
+  if (savedRaw <= 0) reason = 'no-savings'
+  else if (floor > 0 && saved < floor) reason = 'below-min-savings'
+  else if (netBenefit <= 0) reason = 'payback-not-met'
+  else reason = 'allowed'
+  return {
+    allowed: reason === 'allowed',
+    netBenefit,
+    breakEvenSavedTokens,
+    costOfSwitch,
+    savings,
+    reason,
+    savedTokens: saved,
+    oldSchemaTokens: oldSchema,
+    newSchemaTokens: newSchema,
+    contextTokens,
+    remainingRequests,
+    pricing,
+  }
+}
+
+/** Pure verdict helper: model-selected group names -> plan verdict. */
+function verdictFromGroups(groups, config) {
+  const allowed = Array.isArray(config?.groupKeys) ? new Set(config.groupKeys) : undefined
+  const keep = Array.isArray(groups) ? groups.filter((g) => typeof g === 'string' && (!allowed || allowed.has(g))) : []
+  return {
+    tier: config?.groups ? labelFor(keep, config) : 'standard',
+    matched: [...keep],
+    keep: new Set(keep),
+    reason: 'model judge',
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * the plugin
  * ------------------------------------------------------------------ */
 
@@ -1128,10 +1499,244 @@ export function apply(ctx, rawConfig) {
         /** Last auto preset decision: { id, why, applied, error? }. */
         preset: undefined,
         presetWrites: 0,
+        /** Cache-first state: once true, safe policy never changes tool schema/preset. */
+        cacheLocked: false,
+        cacheLockedAt: undefined,
+        cacheLockReason: undefined,
+        /** Turn counter; incremented on each new human message. */
+        turnSeq: 0,
+        currentTurnText: undefined,
+        /** Hint-judge budget belongs to the upcoming/current turn. */
+        judgeBudgetTurn: undefined,
+        judgeCallsThisTurn: 0,
+        judgeInFlight: undefined,
+        judgeCallSeq: 0,
+        lastHintText: undefined,
+        lastHintDecision: undefined,
+        /** Explicit changes deferred because a turn was running. */
+        pendingManual: undefined,
+        switchEvents: [],
+        switchCount: 0,
+        blockedSwitches: 0,
+        deferredSwitches: 0,
+        lastSwitch: undefined,
+        lastBlocked: undefined,
+        lastUsage: undefined,
+        lastObservedMessages: undefined,
+        /** Judge billing (small model calls, in the configured currency). */
+        judgeInputTokens: 0,
+        judgeCacheReadTokens: 0,
+        judgeCacheWriteTokens: 0,
+        judgeOutputTokens: 0,
+        judgeTotalTokens: 0,
+        judgeCost: 0,
+        judgePricing: config.pricing,
+        judgeLog: [],
+        hintLog: [],
+        judgeCacheHits: 0,
+        effortJudgeCalls: 0,
       }
       states.set(agent, state)
     }
     return state
+  }
+
+  function recordSwitch(state, event) {
+    const entry = { at: Date.now(), ...event }
+    state.switchEvents.push(entry)
+    const limit = Math.max(20, config.reasoning.judgeLogLimit)
+    while (state.switchEvents.length > limit) state.switchEvents.shift()
+    if (entry.applied === true) {
+      if (entry.from !== undefined || entry.fromTier !== undefined) {
+        const before = entry.kind === 'preset'
+          ? String(entry.from ?? '')
+          : `${String(entry.fromTier ?? '')}:${[...(entry.fromVisible ?? [])].sort().join(',')}`
+        const after = entry.kind === 'preset'
+          ? String(entry.to ?? '')
+          : `${String(entry.toTier ?? '')}:${[...(entry.toVisible ?? [])].sort().join(',')}`
+        if (before !== after) state.switchCount += 1
+      } else if (entry.kind === 'plan' || entry.kind === 'preset' || entry.kind === 'command') {
+        state.switchCount += 1
+      }
+      state.lastSwitch = entry
+    }
+    if (entry.blocked !== undefined || entry.reason === 'blocked') state.blockedSwitches += 1
+    if (entry.deferred === true) state.deferredSwitches += 1
+    return entry
+  }
+
+  function judgeSummary(state) {
+    const limit = config.reasoning.judgeLogLimit
+    return {
+      calls: state.judgeCalls,
+      hintCalls: state.presetJudgeCalls,
+      effortCalls: state.effortJudgeCalls,
+      inputTokens: state.judgeInputTokens,
+      cacheReadTokens: state.judgeCacheReadTokens,
+      cacheWriteTokens: state.judgeCacheWriteTokens,
+      outputTokens: state.judgeOutputTokens,
+      totalTokens: state.judgeTotalTokens,
+      cost: state.judgeCost,
+      currency: config.pricing.currency,
+      pricing: config.pricing,
+      cacheHits: state.judgeCacheHits,
+      maxJudgePerTurn: config.reasoning.maxJudgePerTurn,
+      maxJudgePerSession: config.reasoning.maxJudgePerSession,
+      cacheSize: config.reasoning.judgeCacheSize,
+      log: state.judgeLog.slice(-limit),
+      hintLog: state.hintLog.slice(-limit),
+    }
+  }
+
+  function recordJudge(state, entry) {
+    const pricing = config.pricing
+    const usage = normalizeUsage({
+      inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens,
+      cacheReadTokens: entry.cacheReadTokens,
+      cacheWriteTokens: entry.cacheWriteTokens,
+    }) ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+    const costing = judgeCost(usage, pricing)
+    const full = {
+      at: Date.now(),
+      kind: 'effort',
+      model: '',
+      textHash: hashText(''),
+      textChars: 0,
+      inputTokens: usage.inputTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      cost: costing.cost,
+      currency: pricing.currency,
+      durationMs: 0,
+      cached: false,
+      ok: true,
+      usageSource: entry.usageSource ?? 'estimated',
+      parseOk: undefined,
+      ...entry,
+    }
+    delete full.source
+    state.judgeLog.push(full)
+    const limit = config.reasoning.judgeLogLimit
+    while (state.judgeLog.length > limit) state.judgeLog.shift()
+    if (full.kind === 'hint') {
+      state.hintLog.push(full)
+      while (state.hintLog.length > limit) state.hintLog.shift()
+      state.presetJudgeCalls += 1
+    } else {
+      state.effortJudgeCalls += 1
+    }
+    if (full.cached === true) return full
+    state.judgeCalls += 1
+    state.judgeInputTokens += full.inputTokens
+    state.judgeCacheReadTokens += full.cacheReadTokens
+    state.judgeCacheWriteTokens += full.cacheWriteTokens
+    state.judgeOutputTokens += full.outputTokens
+    state.judgeTotalTokens += full.totalTokens
+    state.judgeCost += full.cost
+    return full
+  }
+
+  /** Token cost of the tools hidden by `keep` (all tools visible when undefined). */
+  function schemaCostForKeep(keep) {
+    const all = catalog()
+    let total = 0
+    for (const entry of all) {
+      try { total += typeof entry?.tokens === 'number' ? entry.tokens : estimateTokens(entry?.definition) } catch { /* ignore */ }
+    }
+    if (keep === undefined) return total
+    let hidden = 0
+    try {
+      for (const cost of plannedNames(keep).values()) hidden += cost
+    } catch { /* empty catalog: nothing hidden */ }
+    return Math.max(0, total - hidden)
+  }
+
+  function contextTokensFor(agent, state, oldSchema) {
+    let usage
+    try {
+      const maybe = agent?.usage?.() ?? agent?.session?.usage?.() ?? undefined
+      usage = normalizeUsage(maybe) ?? state.lastUsage
+    } catch { usage = state.lastUsage }
+    let messages = state.lastObservedMessages
+    try {
+      const derived = agent?.session?.deriveMessages?.()
+      if (Array.isArray(derived) && derived.length > 0) messages = derived
+    } catch { /* fall back to last observed */ }
+    return estimateContextTokens({ usage, messages, schemaTokens: oldSchema })
+  }
+
+  function turnBoundaryOfAgent(agent) {
+    const read = (value) => {
+      if (value && typeof value === 'object' && 'openTurnStartSeq' in value) return value
+      return undefined
+    }
+    try {
+      const agents = ctx.get?.('agents') ?? ctx.agents ?? null
+      if (typeof agents?.turnBoundaryOf === 'function') {
+        const boundary = read(agents.turnBoundaryOf(agent?.session))
+        if (boundary !== undefined) return boundary
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof agent?.turnBoundaryOf === 'function') {
+        const boundary = read(agent.turnBoundaryOf(agent?.session))
+        if (boundary !== undefined) return boundary
+      }
+    } catch { /* ignore */ }
+    try {
+      if (typeof agent?.session?.turnBoundaryOf === 'function') {
+        const boundary = read(agent.session.turnBoundaryOf())
+        if (boundary !== undefined) return boundary
+      }
+    } catch { /* ignore */ }
+    return undefined
+  }
+
+  function isTurnOpen(agent) {
+    const boundary = turnBoundaryOfAgent(agent)
+    return boundary !== undefined && boundary.openTurnStartSeq !== null && boundary.openTurnStartSeq !== undefined
+  }
+
+  function evaluatePlanSwitch(agent, state, fromKeep, toKeep, trigger, bypassGate) {
+    const oldSchema = schemaCostForKeep(fromKeep)
+    const newSchema = schemaCostForKeep(toKeep)
+    const savedTokens = oldSchema - newSchema
+    const base = { oldSchemaTokens: oldSchema, newSchemaTokens: newSchema, savedTokens }
+    if (bypassGate === true || config.cachePolicy !== 'safe') {
+      return { allowed: true, reason: 'not-gated', ...base }
+    }
+    if (config.minSavingsTokens === 0) return { allowed: true, reason: 'threshold-disabled', ...base }
+    if (savedTokens <= 0) return { allowed: true, reason: 'no-savings-needed', ...base }
+    const catalogReady = catalog().length >= 10
+    const numericFloor = typeof config.minSavingsTokens === 'number' && config.minSavingsTokens > 0
+      ? config.minSavingsTokens : 0
+    if (!state.cacheLocked) {
+      // First real turn: no provider prefix cache exists yet, so only the
+      // optional explicit numeric floor applies.
+      if (numericFloor > 0 && catalogReady && savedTokens < numericFloor) {
+        return {
+          allowed: false,
+          reason: 'below-min-savings',
+          decision: { allowed: false, reason: 'below-min-savings', savedTokens },
+          ...base,
+        }
+      }
+      return { allowed: true, reason: 'first-turn-no-cache', ...base }
+    }
+    const contextTokens = contextTokensFor(agent, state, oldSchema)
+    const decision = computeSwitchDecision({
+      savedTokens,
+      oldSchemaTokens: oldSchema,
+      newSchemaTokens: newSchema,
+      contextTokens,
+      remainingRequests: config.paybackTurns,
+      pricing: config.pricing,
+      minSavingsTokens: numericFloor,
+    })
+    return { ...decision, allowed: decision.allowed, trigger, savedTokens }
   }
 
   /**
@@ -1142,32 +1747,98 @@ export function apply(ctx, rawConfig) {
    */
   function setPlan(agent, tier, keep, options = {}) {
     const state = stateOf(agent)
-    if (options.mode !== undefined) state.mode = options.mode
     const next = new Set(keep)
     if (options.monotone === true && state.visible !== undefined) {
       for (const group of state.visible) next.add(group)
     }
-    // Hiding costs a prompt-prefix re-write. When a plan would withhold less
-    // than the threshold it does not pay for itself, so show everything and
-    // keep the tool table stable instead of churning it for a rounding error.
-    //
-    // Only meaningful once the registry actually holds tools: reading an empty
-    // catalog would look like "saves nothing" and lock the session wide open
-    // forever, because the plan is monotone from then on.
-    if (config.minSavingsTokens > 0 && catalog().length >= 10) {
-      let saved = 0
-      for (const cost of plannedNames(next).values()) saved += cost
-      if (saved > 0 && saved < config.minSavingsTokens) {
-        next.clear()
-        for (const group of config.tiers.full ?? config.groupKeys) next.add(group)
-        tier = 'full'
-      }
+    const trigger = options.trigger ?? 'internal'
+    const previousTier = state.tier
+    const previousVisible = state.visible
+    // A command that pins (or clears) the mode is honored even when the plan
+    // itself is unchanged or blocked by the payback gate.
+    if (options.mode !== undefined) state.mode = options.mode
+    const same = previousVisible !== undefined && sameSet(next, previousVisible) && previousTier === tier
+    if (same) {
+      return false
     }
-    const same = state.visible !== undefined && sameSet(next, state.visible) && state.tier === tier
+
+    if (config.cachePolicy === 'dynamic') {
+      // Legacy behavior, kept for A/B benchmarks and old regression tests.
+      // Hiding costs a prompt-prefix re-write. When a plan would withhold less
+      // than the numeric threshold it does not pay for itself, so show
+      // everything and keep the tool table stable instead of churning it for
+      // a rounding error. Reading an empty catalog would look like "saves
+      // nothing" and lock the session wide open, hence the >= 10 guard.
+      if (config.minSavingsTokens > 0 && catalog().length >= 10) {
+        let saved = 0
+        for (const cost of plannedNames(next).values()) saved += cost
+        if (saved > 0 && saved < config.minSavingsTokens) {
+          next.clear()
+          for (const group of config.tiers.full ?? config.groupKeys) next.add(group)
+          tier = 'full'
+        }
+      }
+      const changed = !(previousVisible !== undefined && sameSet(next, previousVisible) && previousTier === tier)
+      state.tier = tier
+      state.visible = next
+      if (changed) {
+        reindex(agent)
+        recordSwitch(state, {
+          kind: 'plan',
+          trigger,
+          applied: true,
+          savedTokens: 0,
+          fromTier: previousTier,
+          toTier: tier,
+          fromVisible: previousVisible === undefined ? undefined : [...previousVisible],
+          toVisible: [...next],
+        })
+      }
+      return changed
+    }
+
+    // Safe policy: gate narrowing switches against the prefix-cache payback.
+    const evaluation = evaluatePlanSwitch(agent, state, previousVisible, next, trigger, options.bypassGate === true)
+    if (!evaluation.allowed) {
+      recordSwitch(state, {
+        kind: 'plan',
+        trigger,
+        applied: false,
+        blocked: evaluation.reason,
+        decision: evaluation.decision ?? evaluation,
+        deferred: options.deferred === true,
+        fromTier: previousTier,
+        toTier: tier,
+        fromVisible: previousVisible === undefined ? undefined : [...previousVisible],
+        toVisible: [...next],
+      })
+      state.lastBlocked = {
+        at: Date.now(),
+        kind: 'plan',
+        trigger,
+        reason: evaluation.reason,
+        decision: evaluation.decision ?? evaluation,
+      }
+      // Keep the old plan. Never shrink further / never fall back to full.
+      return false
+    }
     state.tier = tier
     state.visible = next
-    if (!same) reindex(agent)
-    return !same
+    state.lastBlocked = undefined
+    reindex(agent)
+    state.lastSwitch = recordSwitch(state, {
+      kind: 'plan',
+      trigger,
+      applied: true,
+      deferred: options.deferred === true,
+      savedTokens: evaluation.savedTokens,
+      decision: evaluation.decision,
+      fromTier: previousTier,
+      toTier: tier,
+      fromVisible: previousVisible === undefined ? undefined : [...previousVisible],
+      toVisible: [...next],
+    })
+    return true
   }
 
   /** The last request a human actually made, from the committed session log. */
@@ -1183,7 +1854,7 @@ export function apply(ctx, rawConfig) {
     return ''
   }
 
-  function attach(agent) {
+  function attach(agent, options = {}) {
     if (agent === null || typeof agent !== 'object') return
     live.add(agent)
     // Warm the effort ladder now, then write the default. A session with no
@@ -1198,22 +1869,33 @@ export function apply(ctx, rawConfig) {
       } catch { /* fail open */ }
     }).catch(() => {})
     const state = stateOf(agent)
+    const trigger = options.trigger ?? 'initial'
+    const text = historicalText(agent)
     if (state.visible !== undefined) {
       reindex(agent)
+      if (config.cachePolicy === 'safe' && !state.cacheLocked && text !== '') {
+        state.cacheLocked = true
+        state.cacheLockedAt = Date.now()
+        state.cacheLockReason = 'existing-history'
+      }
       return
     }
-    const text = historicalText(agent)
     state.historyTried = true
     if (text !== '') {
       const verdict = classify(text, config, keywords)
       state.classified = true
       state.reason = `history: ${verdict.reason}`
-      setPlan(agent, verdict.tier, verdict.keep)
+      setPlan(agent, verdict.tier, verdict.keep, { trigger })
+      if (config.cachePolicy === 'safe' && !state.cacheLocked) {
+        state.cacheLocked = true
+        state.cacheLockedAt = Date.now()
+        state.cacheLockReason = 'existing-history'
+      }
       warn(`session classified ${verdict.tier} (${verdict.reason}) from committed history`)
       return
     }
     state.reason = 'no human text yet (provisional tier)'
-    setPlan(agent, config.initialTier, new Set(config.tiers[config.initialTier] ?? []))
+    setPlan(agent, config.initialTier, new Set(config.tiers[config.initialTier] ?? []), { trigger })
   }
 
   /* ---------------------------------------------------------------- *
@@ -1252,7 +1934,7 @@ export function apply(ctx, rawConfig) {
       state.judgeLastError = 'llm service unavailable'
       return undefined
     }
-    if (state.judgeCalls >= config.reasoning.maxJudgePerSession) return undefined
+    if ((state.judgeCalls ?? 0) >= config.reasoning.maxJudgePerSession) return undefined
     const model = await smallJudgeModel(selection.provider, state)
     if (model === undefined) return undefined
     // Without an explicit effort a reasoning model spends the tiny token
@@ -1275,11 +1957,14 @@ export function apply(ctx, rawConfig) {
       String(text).slice(0, 500),
     ].join('\n')
     let answer = ''
+    let usage
+    let failure
+    const startedAt = Date.now()
     try {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 8000)
       try {
-        for await (const chunk of llm.stream({
+        const iterator = llm.stream({
           provider: selection.provider,
           model,
           ...(judgeEffort === undefined ? {} : { reasoningEffort: judgeEffort }),
@@ -1288,29 +1973,65 @@ export function apply(ctx, rawConfig) {
           temperature: 0,
           signal: controller.signal,
           purpose: 'smart-budget-judge',
-        })) {
+        })[Symbol.asyncIterator]()
+        while (true) {
+          const step = await iterator.next()
+          if (step.done) {
+            const doneUsage = extractUsage(step.value)
+            if (doneUsage) usage = doneUsage
+            break
+          }
+          const chunk = step.value
+          const chunkUsage = extractUsage(chunk)
+          if (chunkUsage) usage = chunkUsage
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
-          if (chunk?.type === 'finish') break
+          if (chunk?.type === 'finish') {
+            const finishUsage = extractUsage(chunk)
+            if (finishUsage) usage = finishUsage
+            try { await iterator.return?.() } catch { /* stream already closed */ }
+            break
+          }
         }
       } finally {
         clearTimeout(timer)
       }
     } catch (error) {
+      failure = error
       warn(`reasoning judge failed: ${String(error)}`)
       state.judgeLastError = `judge failed: ${String(error?.message ?? error)}`.slice(0, 140)
-      return undefined
     }
-    state.judgeCalls += 1
-    state.judgeLastError = undefined
+    let parsed
+    if (failure === undefined) {
+      const word = answer.trim().toLowerCase().replace(/[^a-z]/g, '')
+      if (word.startsWith('max')) parsed = 'max'
+      else if (word.startsWith('high')) parsed = 'high'
+      else if (word.startsWith('medium')) parsed = 'medium'
+      else if (word.startsWith('minimal')) parsed = 'minimal'
+      else if (word.startsWith('low')) parsed = 'low'
+      else if (word.startsWith('off')) parsed = 'off'
+    }
+    const estimated = estimateUsageText(prompt, answer)
+    const finalUsage = usage ?? normalizeUsage(estimated)
+    recordJudge(state, {
+      kind: 'effort',
+      model,
+      textHash: hashText(text),
+      textChars: String(text).length,
+      inputTokens: finalUsage.inputTokens,
+      cacheReadTokens: finalUsage.cacheReadTokens,
+      cacheWriteTokens: finalUsage.cacheWriteTokens,
+      outputTokens: finalUsage.outputTokens,
+      totalTokens: finalUsage.totalTokens,
+      usageSource: usage === undefined ? 'estimated' : 'usage',
+      durationMs: Date.now() - startedAt,
+      ok: failure === undefined,
+      error: failure === undefined ? undefined : String(failure?.message ?? failure).slice(0, 140),
+      parseOk: parsed !== undefined,
+    })
+    if (failure !== undefined) return undefined
+    state.judgeLastError = parsed === undefined ? `unusable answer: ${String(answer).slice(0, 80)}` : undefined
     state.judgeChars += prompt.length + answer.length
-    const word = answer.trim().toLowerCase().replace(/[^a-z]/g, '')
-    if (word.startsWith('max')) return 'max'
-    if (word.startsWith('high')) return 'high'
-    if (word.startsWith('medium')) return 'medium'
-    if (word.startsWith('minimal')) return 'minimal'
-    if (word.startsWith('low')) return 'low'
-    if (word === 'off' || word.startsWith('off')) return 'off'
-    return undefined
+    return parsed
   }
 
   /**
@@ -1456,7 +2177,7 @@ export function apply(ctx, rawConfig) {
    * the answer is unusable (callers then keep the current state / fall back to
    * the local rules).
    */
-  async function judgeHint(agent, text, state) {
+  async function judgeHint(agent, text, state, options = {}) {
     const llm = llmService()
     if (typeof llm?.stream !== 'function') {
       state.presetJudgeError = 'llm service unavailable'
@@ -1475,7 +2196,7 @@ export function apply(ctx, rawConfig) {
       name,
       title: typeof group?.title === 'string' && group.title !== '' ? group.title : name,
     }))
-    const model = await smallJudgeModel(selection.provider, state)
+    const model = options.model ?? await smallJudgeModel(selection.provider, state)
     if (model === undefined) return undefined
     // Let the judge reason first (user requirement: 先推理再决定), but not at
     // the top level: `low` when the model declares it, otherwise its first
@@ -1494,11 +2215,14 @@ export function apply(ctx, rawConfig) {
     const prompt = buildHintPrompt(text, { roster: available, groups, current, previous })
     let answer = ''
     let reasoning = ''
+    let usage
+    let failure
+    const startedAt = Date.now()
     try {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 20000)
       try {
-        for await (const chunk of llm.stream({
+        const iterator = llm.stream({
           provider: selection.provider,
           model,
           ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
@@ -1507,24 +2231,58 @@ export function apply(ctx, rawConfig) {
           temperature: 0,
           signal: controller.signal,
           purpose: 'smart-budget-mode',
-        })) {
+        })[Symbol.asyncIterator]()
+        while (true) {
+          const step = await iterator.next()
+          if (step.done) {
+            const doneUsage = extractUsage(step.value)
+            if (doneUsage) usage = doneUsage
+            break
+          }
+          const chunk = step.value
+          const chunkUsage = extractUsage(chunk)
+          if (chunkUsage) usage = chunkUsage
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') answer += chunk.text
           else if (chunk?.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text
-          if (chunk?.type === 'finish') break
+          if (chunk?.type === 'finish') {
+            const finishUsage = extractUsage(chunk)
+            if (finishUsage) usage = finishUsage
+            try { await iterator.return?.() } catch { /* stream already closed */ }
+            break
+          }
         }
       } finally {
         clearTimeout(timer)
       }
     } catch (error) {
+      failure = error
       warn(`hint judge failed: ${String(error)}`)
       state.presetJudgeError = `hint judge failed: ${String(error?.message ?? error)}`.slice(0, 140)
-      return undefined
     }
-    state.presetJudgeCalls = (state.presetJudgeCalls ?? 0) + 1
-    state.presetJudgeChars = (state.presetJudgeChars ?? 0) + prompt.length + answer.length
+    const parsed = failure === undefined ? parseHintAnswer(answer, { roster: available, groups }) : undefined
+    if (failure !== undefined) state.presetJudgeError = `hint judge failed: ${String(failure?.message ?? failure)}`.slice(0, 140)
+    else state.presetJudgeError = parsed === undefined ? `unparsable answer: ${String(answer).slice(0, 80)}` : undefined
+    const estimated = estimateUsageText(prompt, answer)
+    const finalUsage = usage ?? normalizeUsage(estimated)
     state.lastHintReasoning = reasoning
-    const parsed = parseHintAnswer(answer, { roster: available, groups })
-    state.presetJudgeError = parsed === undefined ? `unparsable answer: ${String(answer).slice(0, 80)}` : undefined
+    state.presetJudgeChars = (state.presetJudgeChars ?? 0) + prompt.length + answer.length
+    recordJudge(state, {
+      kind: 'hint',
+      model,
+      textHash: hashText(text),
+      textChars: String(text).length,
+      inputTokens: finalUsage.inputTokens,
+      cacheReadTokens: finalUsage.cacheReadTokens,
+      cacheWriteTokens: finalUsage.cacheWriteTokens,
+      outputTokens: finalUsage.outputTokens,
+      totalTokens: finalUsage.totalTokens,
+      usageSource: usage === undefined ? 'estimated' : 'usage',
+      durationMs: Date.now() - startedAt,
+      ok: failure === undefined,
+      error: failure === undefined ? undefined : String(failure?.message ?? failure).slice(0, 140),
+      parseOk: parsed !== undefined,
+    })
+    if (failure !== undefined) return undefined
     return parsed === undefined
       ? undefined
       : { ...parsed, reasoning: reasoning.slice(0, 1800), reasoningChars: reasoning.length }
@@ -1540,6 +2298,10 @@ export function apply(ctx, rawConfig) {
    */
   /** Reset the tool plan after a preset rebind: new plugin tree, new catalog. */
   function replanAfterPreset(agent, state, verdict) {
+    // Release the previous scoped restriction before rebuilding the plan.
+    // Dropping only the disposer reference leaks the old deny list in hosts
+    // that compose restrictions cumulatively (fake hosts, older runtimes).
+    release(agent)
     state.key = undefined
     state.dispose = undefined
     state.applied = false
@@ -1575,19 +2337,18 @@ export function apply(ctx, rawConfig) {
    * only while no turn is open. The choice is appended to the session log, so
    * the header label (agentPreset projection) and later restores agree.
    */
-  async function forcePreset(agent, state, choice, verdict) {
+  async function forcePreset(agent, state, choice, verdict, trigger = 'hint') {
     const service = presetsService()
     if (service === null || typeof service.recompose !== 'function') {
       state.preset = { id: choice.id, why: choice.why, applied: false, error: 'no recompose' }
       return false
     }
     try {
-      const agents = ctx.get?.('agents') ?? null
-      const boundary = typeof agents?.turnBoundaryOf === 'function' ? agents.turnBoundaryOf(agent.session) : undefined
-      if (boundary !== undefined && boundary !== null && boundary.openTurnStartSeq !== null) {
+      if (isTurnOpen(agent)) {
         state.preset = { id: choice.id, why: choice.why, applied: false, error: 'turn-running' }
         return false
       }
+      const previousId = currentPreset(agent)
       const landed = await service.recompose(agent.ctx, choice.id)
       const id = String(landed?.id ?? choice.id)
       try {
@@ -1597,6 +2358,14 @@ export function apply(ctx, rawConfig) {
       }
       state.preset = { id, why: choice.why, applied: true, forced: true }
       state.presetWrites = (state.presetWrites ?? 0) + 1
+      recordSwitch(state, {
+        kind: 'preset',
+        trigger,
+        applied: true,
+        forced: true,
+        from: previousId,
+        to: id,
+      })
       replanAfterPreset(agent, state, verdict)
       return true
     } catch (error) {
@@ -1606,28 +2375,34 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  async function applyPreset(agent, state, choice, verdict, allowForce = false) {
+  async function applyPreset(agent, state, choice, verdict, allowForce = false, trigger = 'hint') {
     const service = presetsService()
     if (service === null || service === undefined || typeof service.select !== 'function') {
       state.preset = { id: choice.id, why: choice.why, applied: false, error: 'no agentPresets service' }
       return
     }
     try {
-      const agents = ctx.get?.('agents') ?? null
-      const boundary = typeof agents?.turnBoundaryOf === 'function' ? agents.turnBoundaryOf(agent.session) : undefined
-      if (boundary !== undefined && boundary !== null && boundary.openTurnStartSeq !== null) {
+      if (isTurnOpen(agent)) {
         state.preset = { id: choice.id, why: choice.why, applied: false, error: 'turn-running' }
         return
       }
+      const previousId = currentPreset(agent)
       const landed = await service.select(agent, choice.id)
       state.preset = { id: String(landed ?? choice.id), why: choice.why, applied: true }
       state.presetWrites = (state.presetWrites ?? 0) + 1
+      recordSwitch(state, {
+        kind: 'preset',
+        trigger,
+        applied: true,
+        from: previousId,
+        to: state.preset.id,
+      })
       replanAfterPreset(agent, state, verdict)
     } catch (error) {
       const code = String(error?.code ?? error?.message ?? error)
       state.preset = { id: choice.id, why: choice.why, applied: false, error: code }
       if (allowForce && code === 'agent-preset/locked') {
-        await forcePreset(agent, state, choice, verdict)
+        await forcePreset(agent, state, choice, verdict, trigger)
       }
     }
   }
@@ -1662,7 +2437,7 @@ export function apply(ctx, rawConfig) {
    * branch can restore it. While in chat, tool groups are NOT restricted (the
    * chat preset only has web tools, and hiding web_search would break it).
    */
-  async function enterChatBranchFor(agent, state) {
+  async function enterChatBranchFor(agent, state, trigger = 'chat-switch') {
     const current = currentPreset(agent)
     if (current === 'chat') {
       if (state.preset === undefined || state.preset.id !== 'chat') {
@@ -1672,22 +2447,25 @@ export function apply(ctx, rawConfig) {
     }
     if (typeof current === 'string' && current !== '') state.presetBeforeChat = current
     if (typeof state.presetBeforeChat !== 'string' || state.presetBeforeChat === 'chat') state.presetBeforeChat = 'standard'
-    await applyPreset(agent, state, { id: 'chat', why: 'chat-branch' }, allGroupsVerdict(), true)
+    await applyPreset(agent, state, { id: 'chat', why: 'chat-branch' }, allGroupsVerdict(), true, trigger)
     return state.preset
   }
 
   /** Leave 聊天模式: restore the preset that was active before entering chat. */
-  async function leaveChatBranchFor(agent, state) {
+  async function leaveChatBranchFor(agent, state, trigger = 'chat-switch') {
     const current = currentPreset(agent)
     if (current !== 'chat') {
       state.presetBeforeChat = undefined
       return state.preset ?? null
     }
     const target = typeof state.presetBeforeChat === 'string' && state.presetBeforeChat !== 'chat' ? state.presetBeforeChat : 'standard'
-    await applyPreset(agent, state, { id: target, why: 'leave-chat' }, allGroupsVerdict(), true)
+    await applyPreset(agent, state, { id: target, why: 'leave-chat' }, allGroupsVerdict(), true, trigger)
     state.presetBeforeChat = undefined
     return state.preset
   }
+
+  /** Bounded LRU of judge results keyed by normalized text + model. */
+  const hintCache = new Map()
 
   async function presetFromHint(sessionId, text) {
     if (!autoReasoning && !chatBranch) return { skipped: 'auto-off' }
@@ -1695,11 +2473,25 @@ export function apply(ctx, rawConfig) {
     const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
     if (agent === undefined || agent === null) return { skipped: 'no-agent' }
     const state = stateOf(agent)
+    if (state.mode === 'off') return { skipped: 'off' }
+    const normalized = normalizeJudgeText(text)
+    if (normalized === '') return { skipped: 'empty-text' }
     if (chatBranch) {
       // 聊天模式 is a separate branch: no small-model judge and no effort/tool
       // decisions — just make sure this session runs the chat preset.
-      const normalized = String(text).trim()
-      const preset = await enterChatBranchFor(agent, state)
+      if (config.cachePolicy === 'safe' && isTurnOpen(agent)) {
+        state.pendingManual = Array.isArray(state.pendingManual) ? state.pendingManual : []
+        state.pendingManual.push({ type: 'preset', action: 'enter-chat', trigger: 'chat-switch', at: Date.now() })
+        recordSwitch(state, { kind: 'preset', trigger: 'chat-switch', applied: false, deferred: true, reason: 'turn-running', to: 'chat' })
+        hintDecisions.set(sessionId, {
+          at: Date.now(), text: normalized.slice(0, 200), mode: 'chat', effort: null, groups: null,
+          reasoning: '', reasoningChars: 0, branch: 'chat', deferred: true, appliedMode: false, appliedGroups: false,
+        })
+        state.hintDecision = undefined
+        state.presetTried = true
+        return { preset: state.preset ?? null, chatBranch: true, deferred: true }
+      }
+      const preset = await enterChatBranchFor(agent, state, 'chat-switch')
       hintDecisions.set(sessionId, {
         at: Date.now(),
         text: normalized.slice(0, 200),
@@ -1709,6 +2501,8 @@ export function apply(ctx, rawConfig) {
         reasoning: '',
         reasoningChars: 0,
         branch: 'chat',
+        appliedMode: true,
+        appliedGroups: false,
       })
       state.hintDecision = undefined
       state.presetTried = true
@@ -1716,33 +2510,124 @@ export function apply(ctx, rawConfig) {
     }
     const seq = ++hintSeq
     hintSeqBySession.set(sessionId, seq)
-    const decision = await judgeHint(agent, text, state)
+    // The per-turn budget belongs to the upcoming turn until the inbox hook
+    // advances turnSeq; drafts for the same message share it.
+    const budgetTurn = state.turnSeq + 1
+    if (state.judgeBudgetTurn !== budgetTurn) {
+      state.judgeBudgetTurn = budgetTurn
+      state.judgeCallsThisTurn = 0
+      state.judgeInFlight = undefined
+    }
+    let model
+    try {
+      const selection = selectionOf(agent)
+      if (selection !== undefined) model = config.reasoning.judgeModel || await smallJudgeModel(selection.provider, state)
+    } catch { model = undefined }
+    let decision
+    let cached = false
+    const cacheKey = model === undefined ? undefined : judgeCacheKey(normalized, model)
+    if (cacheKey !== undefined && normalized === state.lastHintText && state.lastHintKey === cacheKey && state.lastHintDecision !== undefined) {
+      decision = { ...state.lastHintDecision }
+      cached = true
+    } else if (cacheKey !== undefined && hintCache.has(cacheKey)) {
+      const hit = hintCache.get(cacheKey)
+      hintCache.delete(cacheKey)
+      hintCache.set(cacheKey, hit)
+      decision = { ...hit }
+      cached = true
+    } else if (model !== undefined) {
+      if (state.judgeInFlight !== undefined) {
+        // A newer draft supersedes the in-flight call: refund its per-turn
+        // slot. The superseded call still counts in judgeCalls/cost.
+        state.judgeCallsThisTurn = Math.max(0, state.judgeCallsThisTurn - 1)
+        state.judgeInFlight = undefined
+      }
+      // Session-wide cap shared by the hint judge and the effort judge. Cache
+      // replays above never reach this branch and never consume the budget.
+      if (state.judgeCalls >= config.reasoning.maxJudgePerSession) {
+        return { skipped: 'throttled', reason: 'maxJudgePerSession' }
+      }
+      const perTurn = config.reasoning.maxJudgePerTurn
+      if (perTurn > 0 && state.judgeCallsThisTurn >= perTurn) {
+        return { skipped: 'throttled', reason: 'maxJudgePerTurn' }
+      }
+      const token = ++state.judgeCallSeq
+      state.judgeInFlight = token
+      state.judgeCallsThisTurn += 1
+      decision = await judgeHint(agent, normalized, state, { model })
+      if (state.judgeInFlight === token) state.judgeInFlight = undefined
+    } else {
+      decision = await judgeHint(agent, normalized, state)
+    }
     // The user kept typing while the model answered: this verdict is for an
     // older draft. A newer hint is on its way and decides instead.
     if (hintSeqBySession.get(sessionId) !== seq) return { skipped: 'stale' }
+    if (cached) {
+      state.judgeCacheHits += 1
+      const entry = {
+        at: Date.now(),
+        kind: 'hint',
+        model: model ?? '',
+        textHash: hashText(normalized),
+        textChars: normalized.length,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cost: 0,
+        currency: config.pricing.currency,
+        durationMs: 0,
+        cached: true,
+        ok: true,
+        usageSource: 'cache',
+        parseOk: true,
+      }
+      state.judgeLog.push(entry)
+      state.hintLog.push(entry)
+      while (state.judgeLog.length > config.reasoning.judgeLogLimit) state.judgeLog.shift()
+      while (state.hintLog.length > config.reasoning.judgeLogLimit) state.hintLog.shift()
+    }
     if (decision === undefined) {
       hintDecisions.set(sessionId, {
         at: Date.now(),
-        text: String(text).trim().slice(0, 200),
+        text: normalized.slice(0, 200),
         error: state.presetJudgeError ?? 'no decision',
         reasoning: String(state.lastHintReasoning ?? '').slice(0, 1800),
         reasoningChars: String(state.lastHintReasoning ?? '').length,
       })
       return { skipped: 'no-model', error: state.presetJudgeError }
     }
-    const normalized = String(text).trim()
-    state.hintDecision = { text: normalized, mode: decision.mode, effort: decision.effort, groups: decision.groups }
-    hintDecisions.set(sessionId, {
-      at: Date.now(),
-      text: normalized.slice(0, 200),
-      mode: decision.mode ?? null,
-      effort: decision.effort ?? null,
-      groups: decision.groups ?? null,
-      reasoning: String(decision.reasoning ?? '').slice(0, 1800),
-      reasoningChars: decision.reasoningChars ?? 0,
-    })
-    const verdict = decision.groups !== undefined ? verdictFromGroups(decision.groups) : classify(text, config, keywords)
+    if (!cached) {
+      state.lastHintText = normalized
+      state.lastHintKey = cacheKey
+      state.lastHintDecision = { ...decision }
+      if (cacheKey !== undefined && config.reasoning.judgeCacheSize > 0) {
+        hintCache.set(cacheKey, { ...decision })
+        while (hintCache.size > config.reasoning.judgeCacheSize) {
+          const oldest = hintCache.keys().next().value
+          hintCache.delete(oldest)
+        }
+      }
+    }
+    const locked = config.cachePolicy === 'safe' && state.cacheLocked === true
+    // Safe/locked: the verdict is still recorded and effort may still change,
+    // but preset (mode) and tool groups are NEVER applied after the lock.
+    const canAuto = state.mode === 'auto' && !locked
+    const applyMode = canAuto && config.autoPreset !== false && decision.mode !== undefined
+    const applyGroups = canAuto && decision.groups !== undefined
+    state.hintDecision = {
+      text: normalized,
+      mode: decision.mode,
+      effort: decision.effort,
+      groups: decision.groups,
+      appliedMode: applyMode,
+      appliedGroups: applyGroups,
+      cached,
+    }
+    const verdict = decision.groups !== undefined ? verdictFromGroups(decision.groups) : classify(normalized, config, keywords)
     // 1) reasoning effort — the model's pick lands before the step's header.
+    //    Effort does not change the tool schema prefix, so it stays live.
     let effortApplied = false
     if (decision.effort !== undefined && state.forcedEffort === undefined) {
       try { await warmEfforts(agent) } catch { /* fail open */ }
@@ -1751,7 +2636,7 @@ export function apply(ctx, rawConfig) {
     }
     // 2) conversation mode.
     let presetResult = state.preset
-    if (decision.mode !== undefined && config.autoPreset !== false) {
+    if (applyMode) {
       const choice = { id: decision.mode, why: 'model' }
       const current = currentPreset(agent)
       if (current === choice.id) {
@@ -1759,75 +2644,132 @@ export function apply(ctx, rawConfig) {
       } else {
         // Before the first turn select() is the sanctioned path; a started
         // session is locked there, so the hint then tries the idle rebind.
-        // Only this pre-send hint may force — the inbox hook runs too close
-        // to turn/start to rebind the agent safely.
-        await applyPreset(agent, state, choice, verdict, true)
+        await applyPreset(agent, state, choice, verdict, true, 'hint')
       }
       state.presetTried = true
       presetResult = state.preset
     }
     // 3) tools — apply the group plan now, before the turn starts. observe()
-    //    sees the same hint verdict later; setting the plan here is what makes
-    //    the first request's tool table match the model's choice (a plan set
-    //    from the inbox hook is too late for that turn's request header).
-    if (decision.groups !== undefined) {
+    //    sees the same hint verdict later. In safe mode this only runs before
+    //    the lock (first real turn); afterwards the plan is frozen.
+    if (applyGroups) {
       state.topicGroups = new Set(verdict.matched)
       state.classified = true
-      setPlan(agent, verdict.tier, verdict.keep)
+      setPlan(agent, verdict.tier, verdict.keep, { trigger: 'first-turn-hint' })
     }
-    return { preset: presetResult, effort: decision.effort, effortApplied, groups: decision.groups }
+    hintDecisions.set(sessionId, {
+      at: Date.now(),
+      text: normalized.slice(0, 200),
+      mode: decision.mode ?? null,
+      effort: decision.effort ?? null,
+      groups: decision.groups ?? null,
+      appliedMode: applyMode,
+      appliedGroups: applyGroups,
+      cached,
+      locked,
+      reasoning: String(decision.reasoning ?? '').slice(0, 1800),
+      reasoningChars: decision.reasoningChars ?? 0,
+    })
+    return {
+      preset: presetResult,
+      effort: decision.effort,
+      effortApplied,
+      groups: decision.groups,
+      ...(cached ? { cached: true } : {}),
+      applied: { mode: applyMode, groups: applyGroups },
+    }
+  }
+
+  /** Apply deferred explicit switches at the start of the next human turn. */
+  async function applyPendingManual(agent, state) {
+    if (!Array.isArray(state.pendingManual) || state.pendingManual.length === 0) return
+    const queue = state.pendingManual
+    state.pendingManual = undefined
+    const requeue = []
+    for (const item of queue) {
+      try {
+        if (item.type === 'gate') {
+          executeGateEntry(agent, item.args ?? {}, { trigger: 'gate-tool', deferred: true })
+        } else if (item.type === 'command') {
+          runCommand(agent, state, String(item.raw ?? ''), { trigger: 'command', deferred: true })
+        } else if (item.type === 'preset') {
+          if (item.action === 'enter-chat') await enterChatBranchFor(agent, state, 'chat-switch')
+          else if (item.action === 'leave-chat') await leaveChatBranchFor(agent, state, 'chat-switch')
+          if (state.preset?.error === 'turn-running') requeue.push(item)
+        }
+      } catch (error) {
+        warn(`deferred switch failed: ${String(error)}`)
+      }
+    }
+    if (requeue.length > 0) {
+      state.pendingManual = [...requeue, ...(state.pendingManual ?? [])]
+    }
   }
 
   /**
-   * Classify one batch of incoming messages for an agent.
+   * Observe one batch of incoming messages for an agent.
    *
-   * The first real request settles the plan outright, so a provisional one
-   * applied at `agent/created` can be corrected downward once. Every later
-   * batch may only add groups.
+   * cachePolicy 'safe' (default): the first real human turn may settle the
+   * plan once (hint verdict, else the keyword fallback); then `cacheLocked`
+   * freezes preset/tool-group changes for the rest of the session. Later
+   * turns only adjust reasoning effort. cachePolicy 'dynamic' keeps the legacy
+   * per-turn topic switching path.
    */
-  function observe(agent, messages) {
+  async function observe(agent, messages, options = {}) {
     if (agent === null || typeof agent !== 'object') return
     const state = stateOf(agent)
-    // 聊天模式 branch: no auto reasoning, no tool-group hiding — the chat
-    // preset (web search only) is left exactly as the registry hands it out.
-    if (chatBranch) {
-      state.hintDecision = undefined
-      state.presetTried = true
-      return
-    }
+    if (Array.isArray(messages)) state.lastObservedMessages = messages
     let text = humanText(messages)
     // A delegated prompt arrives wrapped ("Agent lead sent a message: …") with
     // injected context appended to the same paragraph, so it cannot be trusted
-    // as task text: classifying it matched tool words from the context and the
-    // monotone union then widened the plan to every group. Subagent sessions
-    // stay on the conservative provisional tier and refine through the gate
-    // tool instead — predictable beats clever here.
-    // A resumed session can start its turn without an inbox event, and then the
-    // only human text this hook ever sees is empty. Fall back to the committed
-    // log once per agent so the session is not stuck on the provisional tier.
+    // as task text. A resumed session can start its turn without an inbox
+    // event; fall back to the committed log once per agent.
     if (text.trim() === '') {
       if (state.historyTried === true) return
       state.historyTried = true
       text = historicalText(agent)
       if (text.trim() === '') return
     }
-    // A new human request starts a new turn: identical-call accounting restarts.
-    state.repeats = new Map()
-    // Order matters and is deliberate:
-    //   1. reasoning effort — synchronous, must land before the step's header;
-    //   2. tool visibility — after it, so the plan is decided against a settled
-    //      effort rather than racing it.
-    // Doing this the other way round lets a fully exposed tool table go out for
-    // one turn, which is exactly the waste this plugin exists to remove.
-    // The hint judge (small model, pre-send) decided mode / effort / groups
-    // for this message. Use them; the local rules below only cover a message
-    // that was sent before the model answered.
     const normalizedText = text.trim()
+    // A new human request starts a new turn: identical-call accounting and the
+    // per-turn judge budget restart. The inbox hook always marks a new turn;
+    // the pre-step hook only when the text differs from the current turn.
+    const isNewTurn = (options.inbox === true && normalizedText !== '')
+      || state.currentTurnText === undefined
+      || state.currentTurnText !== normalizedText
+    if (isNewTurn) {
+      state.turnSeq += 1
+      state.currentTurnText = normalizedText
+      state.repeats = new Map()
+      if (state.judgeBudgetTurn !== state.turnSeq) {
+        state.judgeBudgetTurn = state.turnSeq
+        state.judgeCallsThisTurn = 0
+        state.judgeInFlight = undefined
+      }
+    }
+    // Explicit switches made while the previous turn was running land here,
+    // before this turn's tool table is captured.
+    if (config.cachePolicy === 'safe') await applyPendingManual(agent, state)
+    if (chatBranch) {
+      state.hintDecision = undefined
+      state.presetTried = true
+      return
+    }
+    const locked = config.cachePolicy === 'safe' && state.cacheLocked === true
     const hd = state.hintDecision
     const hintMatches = hd !== undefined && typeof hd.text === 'string' && hd.text === normalizedText
-    const verdict = hintMatches && Array.isArray(hd.groups)
-      ? verdictFromGroups(hd.groups)
-      : classify(text, config, keywords)
+    // After the lock the tool plan is frozen: no hint groups, no classify().
+    // A neutral verdict is still needed for the effort tool-floor rule.
+    const verdict = locked
+      ? {
+        tier: state.tier ?? 'minimal',
+        matched: [],
+        keep: new Set(state.visible ?? []),
+        reason: 'cache-locked',
+      }
+      : (hintMatches && Array.isArray(hd.groups)
+        ? verdictFromGroups(hd.groups)
+        : classify(text, config, keywords))
     if (state.lastEffortText !== normalizedText) {
       state.lastEffortText = normalizedText
       const rule = ruleEffort(text, config.reasoning.defaultEffort)
@@ -1840,7 +2782,7 @@ export function apply(ctx, rawConfig) {
         // Short messages are decided by the rules alone: asking a model about
         // "你好呀" once produced `high`, which is worse than no second opinion.
         && text.length >= 30
-        && (config.reasoning.judge === 'model' || (config.reasoning.judge === 'auto' && !rule.confident))) {
+        && config.reasoning.judge === 'auto' && !rule.confident) {
         void refineWithJudge(agent, text)
       }
     }
@@ -1850,33 +2792,40 @@ export function apply(ctx, rawConfig) {
     // simply keeps its current mode.
     if (state.presetTried !== true) state.presetTried = true
     if (state.mode !== 'auto') return
+    if (config.cachePolicy === 'safe') {
+      if (locked) return
+      // First real human turn: one decision, from the hint verdict when it
+      // exists, otherwise from the keyword fallback. No payback gate applies
+      // here because no provider prefix cache exists before the first request
+      // (the numeric minSavingsTokens floor, if set, still applies in setPlan).
+      state.reason = verdict.reason
+      state.topicGroups = new Set(verdict.matched)
+      state.classified = true
+      setPlan(agent, verdict.tier, verdict.keep, {
+        trigger: hintMatches ? 'first-turn-hint' : 'first-turn-rule',
+      })
+      state.cacheLocked = true
+      state.cacheLockedAt = Date.now()
+      state.cacheLockReason = 'first-real-turn'
+      return
+    }
     state.reason = verdict.reason
     // Track the topic groups of the previous message before overwriting them.
     const previousTopics = state.topicGroups ?? new Set()
     state.topicGroups = new Set(verdict.matched)
     if (!state.classified) {
       state.classified = true
-      setPlan(agent, verdict.tier, verdict.keep)
+      setPlan(agent, verdict.tier, verdict.keep, { trigger: 'hint' })
     } else {
-      // Monotone growth alone ratchets the plan wide open in a real
-      // multi-topic conversation: one video request keeps the video group
-      // visible forever, so savings collapsed from 22.6k to 0.3k tokens in
-      // six turns during testing.
-      //
-      // A genuine topic switch — the new plan shares no group with the current
-      // one — may therefore narrow it. Continuations keep the monotone union,
-      // so a chatty follow-up never shrinks anything.
-      //
-      // The comparison uses TOPIC groups, never the baseline tier: every tier
-      // keeps the search baseline, so comparing full plans would call almost
-      // every new request an overlap and never switch.
+      // Legacy dynamic policy: monotone growth, except a genuine topic switch
+      // (no overlapping topic group) may narrow the plan again.
       const switched = verdict.keep.size > 0
         && previousTopics.size > 0
         && [...verdict.matched].every((group) => !previousTopics.has(group))
       if (switched) {
-        setPlan(agent, verdict.tier, verdict.keep)
+        setPlan(agent, verdict.tier, verdict.keep, { trigger: 'hint' })
       } else {
-        setPlan(agent, verdict.tier, verdict.keep, { monotone: true })
+        setPlan(agent, verdict.tier, verdict.keep, { trigger: 'hint', monotone: true })
       }
     }
   }
@@ -1888,10 +2837,138 @@ export function apply(ctx, rawConfig) {
   const gateDescription = [
     'To save context tokens this session hides the tool groups its current task does not need.',
     'Call this tool when the task needs a capability that is not in the tool list.',
-    'Pass a tier to reveal that tier\'s groups, or `groups` to reveal specific group names.',
-    'It only ever adds groups, never removes them, and the change applies on the next step.',
+    'Pass `groups` to add specific group names; a wider `tier` reveals that tier\'s groups.',
+    'A narrower `tier` may hide groups again, but an automatic switch must pay for itself, so it may be refused and the current tool set kept.',
+    'In cachePolicy safe the change applies on the next step, or at the start of the next turn when requested while a turn is running.',
     'Call with no arguments to read the current budget and what is hidden.',
   ].join(' ')
+
+  /**
+   * Apply one smart_budget gate request. In cachePolicy 'safe', a plan change
+   * requested while a turn is open is queued in `state.pendingManual` and
+   * applied at the start of the next human turn; reasoning effort still
+   * applies immediately. cachePolicy 'dynamic' applies everything at once.
+   */
+  function executeGateEntry(agent, args, options = {}) {
+    const state = agent === undefined || agent === null ? undefined : stateOf(agent)
+    const requested = typeof args?.tier === 'string' ? args.tier : undefined
+    const rawGroups = Array.isArray(args?.groups) ? args.groups.map(String).filter((g) => g !== '') : []
+    const requestedGroups = rawGroups.filter((group) => group !== '__reasoning__')
+    const planRequested = (requested !== undefined && TIER_ORDER.includes(requested))
+      || requestedGroups.some((group) => config.groupKeys.includes(group))
+    if (options.deferred !== true && options.effortOnly !== true && state !== undefined
+      && config.cachePolicy === 'safe' && planRequested && isTurnOpen(agent)) {
+      const queue = Array.isArray(state.pendingManual) ? state.pendingManual : []
+      queue.push({
+        type: 'gate',
+        args: { tier: requested, groups: requestedGroups },
+        trigger: 'gate-tool',
+        at: Date.now(),
+      })
+      state.pendingManual = queue
+      recordSwitch(state, {
+        kind: 'plan',
+        trigger: 'gate-tool',
+        applied: false,
+        deferred: true,
+        reason: 'turn-running',
+        toTier: requested,
+        toGroups: requestedGroups,
+      })
+      const effortOnly = executeGateEntry(agent, {
+        effort: args?.effort,
+        groups: rawGroups.includes('__reasoning__') ? ['__reasoning__'] : [],
+      }, { ...options, deferred: true, effortOnly: true })
+      const wanted = [
+        requested === undefined ? '' : `tier ${requested}`,
+        requestedGroups.length === 0 ? '' : `groups ${requestedGroups.join(', ')}`,
+      ].filter((part) => part !== '').join(', ')
+      return {
+        ...effortOnly,
+        revealed: [],
+        note: `Deferred to the next turn: mid-turn tool-table changes would invalidate the prompt cache${wanted === '' ? '' : ` (${wanted})`}. The current tool table stays unchanged for this turn. ${effortOnly.note ?? ''}`.trim(),
+      }
+    }
+    const refreshReasoning = rawGroups.includes('__reasoning__')
+    const forced = typeof args?.effort === 'string' && EFFORT_ORDER.includes(args.effort) ? args.effort : undefined
+    if (state !== undefined) state.lastBlocked = undefined
+    let revealed = []
+    if (state !== undefined && state.visible !== undefined) {
+      const before = new Set(state.visible)
+      // An explicit tier is authoritative and may SHRINK the plan, unlike
+      // the classifier's monotone growth.
+      if (requested !== undefined && TIER_ORDER.includes(requested)) {
+        setPlan(agent, requested, new Set(config.tiers[requested] ?? []), { trigger: options.trigger ?? 'gate-tool' })
+      }
+      const grown = new Set(state.visible)
+      for (const group of requestedGroups) if (config.groupKeys.includes(group)) grown.add(group)
+      const added = [...grown].filter((group) => !state.visible.has(group))
+      if (added.length > 0) {
+        setPlan(agent, labelFor(grown, config), grown, { monotone: true, trigger: options.trigger ?? 'gate-tool' })
+      }
+      // Only report groups that are actually visible after the gate check.
+      revealed = [...(state.visible ?? before)].filter((group) => !before.has(group))
+    }
+    const keep = state?.visible ?? new Set(config.tiers[config.initialTier] ?? [])
+    const summary = reportFor(agent, keep)
+    const blocked = state?.lastBlocked
+    const blockedNote = blocked === undefined
+      ? ''
+      : `budget change blocked (${blocked.reason}); keeping the current tool set. `
+    if (agent !== undefined && (refreshReasoning || forced !== undefined)) {
+      let written = false
+      if (forced !== undefined) {
+        // A forced level pins this session: the classifier stops overriding it.
+        state.forcedEffort = forced
+        written = writeEffort(agent, forced, 'forced')
+      } else {
+        const rule = ruleEffort(state?.lastEffortText ?? 'probe', config.reasoning.defaultEffort)
+        written = writeEffort(agent, state?.forcedEffort ?? rule.effort, state?.forcedEffort === undefined ? 'rule' : 'forced')
+      }
+      return {
+        tier: labelFor(keep, config),
+        visible: [...keep],
+        hidden: Object.keys(summary.groups),
+        revealed,
+        savedTokens: summary.tokens,
+        note: blockedNote + `reasoning -> ${state?.effort ?? 'unchanged'}${state?.effortSource === undefined ? '' : ` (${state.effortSource})`}`
+          + ` · written: ${written === true ? 'yes' : 'no'}`
+          + `${state?.forcedEffort === undefined ? '' : ` · forced: ${state.forcedEffort}`}`
+          + ` · judge calls: ${state?.judgeCalls ?? 0}`
+          + `${state?.judgeLastError === undefined ? '' : ` · judge note: ${state.judgeLastError}`}.`,
+      }
+    }
+    return {
+      tier: labelFor(keep, config),
+      visible: [...keep],
+      hidden: Object.keys(summary.groups),
+      revealed,
+      savedTokens: summary.tokens,
+      note: (blockedNote + [
+        state?.applied === true
+          ? (config.cachePolicy === 'safe' && state?.cacheLocked === true
+            ? 'Tool table frozen for this session (cachePolicy safe); mention the revealed groups before calling one of them.'
+            : 'Revealed groups take effect on the next step; mention that before calling one of them.')
+          : 'Every tool group is currently visible.',
+        state?.reason === undefined ? '' : `why: ${state.reason}.`,
+        config.reasoning.mode === 'off'
+          ? 'reasoning effort: off.'
+          : !autoReasoning
+            ? 'reasoning effort: manual — the auto-reasoning switch is off.'
+            : state?.effort === undefined
+              ? 'reasoning effort: not written.'
+              : `reasoning effort: ${state.effort} (${state.effortSource ?? 'rule'}).`,
+        state?.preset === undefined
+          ? ''
+          : `mode: ${state.preset.id} — ${state.preset.applied ? (state.preset.forced ? 'switched mid-session' : 'switched') : `not switched (${state.preset.error})`}`
+            + `${state.preset.why === undefined ? '' : ` · chosen: ${state.preset.why}.`}`,
+        config.log
+          ? `events c/i/p/x=${diag.created}/${diag.inbox}/${diag.preStep}/${diag.preExecute}${diag.lastHuman === '' ? '' : ` firstHuman=${JSON.stringify(diag.lastHuman)}`}`
+          : '',
+        ptcOnly() ? 'This session runs tools through run_code, where per-tool hiding does not apply.' : '',
+      ].filter((line) => line !== '').join(' ')).trim(),
+    }
+  }
 
   let gateRegistered = false
   try {
@@ -1948,85 +3025,7 @@ export function apply(ctx, rawConfig) {
           },
         },
         execute(args, exec) {
-          const agent = exec?.agent
-          const state = agent === undefined ? undefined : stateOf(agent)
-          const requested = typeof args?.tier === 'string' ? args.tier : undefined
-          const rawGroups = Array.isArray(args?.groups) ? args.groups.map(String).filter((g) => g !== '') : []
-          // `__reasoning__` re-runs the effort decision without spending schema
-          // tokens on a second parameter. It is the only way to force a refresh.
-          const refreshReasoning = rawGroups.includes('__reasoning__')
-          const requestedGroups = rawGroups.filter((group) => group !== '__reasoning__')
-          const forced = typeof args?.effort === 'string' && EFFORT_ORDER.includes(args.effort) ? args.effort : undefined
-          let revealed = []
-          if (state !== undefined && state.visible !== undefined) {
-            let revealedNow = []
-            // An explicit tier is authoritative and may SHRINK the plan, unlike
-            // the classifier's monotone growth. Without this a session that had
-            // already widened could never be narrowed again.
-            if (requested !== undefined && TIER_ORDER.includes(requested)) {
-              const target = new Set(config.tiers[requested] ?? [])
-              revealedNow = [...target].filter((group) => !state.visible.has(group))
-              setPlan(agent, requested, target)
-            }
-            const grown = new Set(state.visible)
-            for (const group of requestedGroups) if (config.groupKeys.includes(group)) grown.add(group)
-            const added = [...grown].filter((group) => !state.visible.has(group))
-            if (added.length > 0) setPlan(agent, labelFor(grown, config), grown, { monotone: true })
-            revealed = [...new Set([...revealedNow, ...added])]
-          }
-          const keep = state?.visible ?? new Set(config.tiers[config.initialTier] ?? [])
-          const summary = reportFor(agent, keep)
-          if (agent !== undefined && (refreshReasoning || forced !== undefined)) {
-            let written = false
-            if (forced !== undefined) {
-              // A forced level pins this session: the classifier stops overriding it.
-              state.forcedEffort = forced
-              written = writeEffort(agent, forced, 'forced')
-            } else {
-              const rule = ruleEffort(state?.lastEffortText ?? 'probe', config.reasoning.defaultEffort)
-              written = writeEffort(agent, state?.forcedEffort ?? rule.effort, state?.forcedEffort === undefined ? 'rule' : 'forced')
-            }
-            return {
-              tier: labelFor(keep, config),
-              visible: [...keep],
-              hidden: Object.keys(summary.groups),
-              revealed,
-              savedTokens: summary.tokens,
-              note: `reasoning -> ${state?.effort ?? 'unchanged'}${state?.effortSource === undefined ? '' : ` (${state.effortSource})`}`
-                + ` · written: ${written === true ? 'yes' : 'no'}`
-                + `${state?.forcedEffort === undefined ? '' : ` · forced: ${state.forcedEffort}`}`
-                + ` · judge calls: ${state?.judgeCalls ?? 0}`
-                + `${state?.judgeLastError === undefined ? '' : ` · judge note: ${state.judgeLastError}`}.`,
-            }
-          }
-          return {
-            tier: labelFor(keep, config),
-            visible: [...keep],
-            hidden: Object.keys(summary.groups),
-            revealed,
-            savedTokens: summary.tokens,
-            note: [
-              state?.applied === true
-                ? 'Revealed groups take effect on the next step; mention that before calling one of them.'
-                : 'Every tool group is currently visible.',
-              state?.reason === undefined ? '' : `why: ${state.reason}.`,
-              config.reasoning.mode === 'off'
-                ? 'reasoning effort: off.'
-                : !autoReasoning
-                  ? 'reasoning effort: manual — the auto-reasoning switch is off.'
-                  : state?.effort === undefined
-                    ? 'reasoning effort: not written.'
-                    : `reasoning effort: ${state.effort} (${state.effortSource ?? 'rule'}).`,
-              state?.preset === undefined
-                ? ''
-                : `mode: ${state.preset.id} — ${state.preset.applied ? (state.preset.forced ? 'switched mid-session' : 'switched') : `not switched (${state.preset.error})`}`
-                  + `${state.preset.why === undefined ? '' : ` · chosen: ${state.preset.why}`}.`,
-              config.log
-                ? `events c/i/p/x=${diag.created}/${diag.inbox}/${diag.preStep}/${diag.preExecute}${diag.lastHuman === '' ? '' : ` firstHuman=${JSON.stringify(diag.lastHuman)}`}`
-                : '',
-              ptcOnly() ? 'This session runs tools through run_code, where per-tool hiding does not apply.' : '',
-            ].filter((line) => line !== '').join(' '),
-          }
+          return executeGateEntry(exec?.agent, args)
         },
       }), 'dsh-smart-budget: gate tool')
       gateRegistered = true
@@ -2061,7 +3060,10 @@ export function apply(ctx, rawConfig) {
         const seen = humanText([payload?.message])
         if (seen !== '') diag.lastHuman = seen.slice(0, 60)
       }
-      try { observe(payload?.agent, [payload?.message]) } catch (error) { warn(`inbox classification failed: ${String(error)}`) }
+      try {
+        void Promise.resolve(observe(payload?.agent, [payload?.message], { inbox: true }))
+          .catch((error) => warn(`inbox classification failed: ${String(error)}`))
+      } catch (error) { warn(`inbox classification failed: ${String(error)}`) }
     })
 
     // The step captures its tool set before this waterfall runs, so a decision
@@ -2088,7 +3090,7 @@ export function apply(ctx, rawConfig) {
             }).catch(() => {})
           }
         }
-        observe(payload?.agent, payload?.messages)
+        await observe(payload?.agent, payload?.messages)
       } catch (error) {
         warn(`pre-step classification failed: ${String(error)}`)
       }
@@ -2212,11 +3214,34 @@ export function apply(ctx, rawConfig) {
     }
     const persisted = writeAutoPreference(autoReasoning)
     let switched = null
+    let deferred = false
     if (chatBranchChanged && typeof sessionId === 'string' && sessionId !== '') {
       const agent = agentOf(sessionId)
-      if (agent !== undefined && agent !== null) switched = await leaveChatBranchFor(agent, stateOf(agent))
+      if (agent !== undefined && agent !== null) {
+        const state = stateOf(agent)
+        if (config.cachePolicy === 'safe' && isTurnOpen(agent)) {
+          // Defer the preset switch to the next human turn; the preference
+          // itself is already saved and the chat flag is already cleared.
+          const queue = Array.isArray(state.pendingManual) ? state.pendingManual : []
+          queue.push({ type: 'preset', action: 'leave-chat', trigger: 'chat-switch', at: Date.now() })
+          state.pendingManual = queue
+          recordSwitch(state, {
+            kind: 'preset',
+            trigger: 'chat-switch',
+            applied: false,
+            deferred: true,
+            reason: 'turn-running',
+            action: 'leave-chat',
+          })
+          deferred = true
+        } else {
+          switched = await leaveChatBranchFor(agent, state, 'chat-switch')
+        }
+      }
     }
-    return { auto: autoReasoning, allowChat: chatBranch, persisted, switched }
+    return deferred
+      ? { auto: autoReasoning, allowChat: chatBranch, persisted, switched, deferred: true }
+      : { auto: autoReasoning, allowChat: chatBranch, persisted, switched }
   }
 
   /**
@@ -2239,9 +3264,28 @@ export function apply(ctx, rawConfig) {
         const agent = agentOf(sessionId)
         if (agent !== undefined && agent !== null) {
           const state = stateOf(agent)
+          if (config.cachePolicy === 'safe' && isTurnOpen(agent)) {
+            const queue = Array.isArray(state.pendingManual) ? state.pendingManual : []
+            queue.push({
+              type: 'preset',
+              action: chatBranch ? 'enter-chat' : 'leave-chat',
+              trigger: 'chat-switch',
+              at: Date.now(),
+            })
+            state.pendingManual = queue
+            recordSwitch(state, {
+              kind: 'preset',
+              trigger: 'chat-switch',
+              applied: false,
+              deferred: true,
+              reason: 'turn-running',
+              action: chatBranch ? 'enter-chat' : 'leave-chat',
+            })
+            return { allowChat: chatBranch, auto: autoReasoning, persisted: persistedChat && persistedAuto, switched: null, deferred: true }
+          }
           switched = chatBranch
-            ? await enterChatBranchFor(agent, state)
-            : await leaveChatBranchFor(agent, state)
+            ? await enterChatBranchFor(agent, state, 'chat-switch')
+            : await leaveChatBranchFor(agent, state, 'chat-switch')
         }
       }
     }
@@ -2266,6 +3310,13 @@ export function apply(ctx, rawConfig) {
               try {
                 sessionId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('sessionId') ?? ''
               } catch { /* ignore a malformed url */ }
+              let sessionState
+              if (sessionId !== '') {
+                try {
+                  const sessionAgent = agentOf(sessionId)
+                  if (sessionAgent !== undefined && sessionAgent !== null) sessionState = stateOf(sessionAgent)
+                } catch { /* ignore an unknown session */ }
+              }
               send(200, {
                 auto: autoReasoning,
                 allowChat: chatBranch,
@@ -2273,6 +3324,27 @@ export function apply(ctx, rawConfig) {
                 mode: config.reasoning.mode,
                 decision: sessionId === '' ? null : (hintDecisions.get(sessionId) ?? null),
                 priority: JUDGE_PRIORITY,
+                cachePolicy: config.cachePolicy,
+                cacheLocked: sessionState?.cacheLocked === true,
+                pricing: config.pricing,
+                paybackTurns: config.paybackTurns,
+                minSavingsTokens: config.minSavingsTokens,
+                judge: sessionState === undefined ? null : judgeSummary(sessionState),
+                switches: sessionState === undefined
+                  ? null
+                  : {
+                    count: sessionState.switchCount,
+                    blocked: sessionState.blockedSwitches,
+                    deferred: sessionState.deferredSwitches,
+                    pending: Array.isArray(sessionState.pendingManual) ? sessionState.pendingManual.length : 0,
+                    events: sessionState.switchEvents.slice(-10),
+                  },
+                judgePolicy: {
+                  maxJudgePerTurn: config.reasoning.maxJudgePerTurn,
+                  maxJudgePerSession: config.reasoning.maxJudgePerSession,
+                  cacheSize: config.reasoning.judgeCacheSize,
+                  logLimit: config.reasoning.judgeLogLimit,
+                },
               })
               return
             }
@@ -2324,6 +3396,155 @@ export function apply(ctx, rawConfig) {
    * /smartbudget
    * ---------------------------------------------------------------- */
 
+  /** Execute one /smartbudget command against a session state. */
+  function runCommand(agent, state, raw, options = {}) {
+    const trigger = options.trigger ?? 'command'
+    const deferred = options.deferred === true
+    if (raw === 'off') {
+      const beforeTier = state.tier
+      const beforeVisible = state.visible
+      state.mode = 'off'
+      state.tier = 'full'
+      state.visible = new Set(config.tiers.full ?? config.groupKeys)
+      release(agent)
+      state.key = undefined
+      state.applied = false
+      recordSwitch(state, {
+        kind: 'plan',
+        trigger,
+        applied: true,
+        deferred,
+        reason: 'command-off',
+        fromTier: beforeTier,
+        toTier: 'full',
+        fromVisible: beforeVisible === undefined ? undefined : [...beforeVisible],
+        toVisible: [...state.visible],
+      })
+      return { kind: 'success', text: 'Tool budget off: every tool group is visible in this session.' }
+    }
+    if (raw === 'auto') {
+      state.mode = 'auto'
+      if (config.cachePolicy === 'safe') {
+        // Safe mode never re-opens the automatic per-turn switching path.
+        // Resuming "auto" is an explicit switch: apply one plan decision now
+        // (or at the next turn when deferred) and keep fail-closed afterward.
+        const text = historicalText(agent)
+        state.lastBlocked = undefined
+        if (text.trim() !== '') {
+          state.classified = true
+          state.reason = 'command auto (historical)'
+          const verdict = classify(text, config, keywords)
+          state.topicGroups = new Set(verdict.matched)
+          setPlan(agent, verdict.tier, verdict.keep, { trigger, deferred })
+        } else {
+          state.classified = false
+          setPlan(agent, config.initialTier, new Set(config.tiers[config.initialTier] ?? []), { trigger, deferred })
+        }
+        const now = state.visible ?? new Set(config.tiers[config.initialTier] ?? [])
+        const blockedNote = state.lastBlocked === undefined ? '' : ` Kept the current tool set (${state.lastBlocked.reason}).`
+        return { kind: 'success', text: `Automatic budget selection resumed (currently ${labelFor(now, config)}).${blockedNote}` }
+      }
+      // Legacy dynamic policy: discard the derived plan too: `off` and a pinned
+      // `full` both leave an all-groups set behind, and the monotone union
+      // would never shrink it again.
+      state.classified = false
+      state.visible = undefined
+      state.tier = undefined
+      release(agent)
+      state.key = undefined
+      state.applied = false
+      attach(agent, { trigger })
+      const now = state.visible ?? new Set()
+      return { kind: 'success', text: `Automatic budget selection resumed (currently ${labelFor(now, config)}).` }
+    }
+    if (TIER_ORDER.includes(raw)) {
+      state.lastBlocked = undefined
+      setPlan(agent, raw, new Set(config.tiers[raw] ?? []), { mode: 'pinned', trigger, deferred })
+      const blockedNote = state.lastBlocked === undefined ? '' : ` Kept the current tool set (${state.lastBlocked.reason}).`
+      return { kind: 'success', text: `Tool budget pinned to ${raw}.${blockedNote}` }
+    }
+    if (raw === 'stats') {
+      const live = state.visible ?? new Set(config.tiers[config.initialTier] ?? [])
+      const current = reportFor(agent, live)
+      const judge = judgeSummary(state)
+      return {
+        kind: 'success',
+        text: [
+          '工具预算统计 / Tool budget stats',
+          `档位 budget: ${labelFor(live, config)} (${state.mode}) · 严格度 strictness: ${config.strictness}`,
+          `已服务模型步 steps: ${state.steps}`,
+          `当前每步隐藏 hidden per step: ~${current.tokens} tokens`,
+          `估算累计节省 estimated total saved: ~${state.savedTokens} tokens`,
+          `拦截被隐藏工具 hidden-tool denies: ${state.stats.hiddenDenied}`,
+          `拦截重复调用 repeat denies: ${state.stats.repeatDenied}`,
+          `推理等级 reasoning effort: ${state.effort ?? '(未写入 / not written)'}`
+            + `${state.effortSource === undefined ? '' : ` (${state.effortSource})`}`
+            + ` · 写入次数 writes: ${state.effortWrites}`
+            + ` · 小模型判定 judge calls: ${state.judgeCalls}`,
+          `自动选档 auto-select: ${autoReasoning ? 'on（插件每条消息自动写推理等级）' : 'off（手动档位，插件不写入）'}`,
+          `会话模式 mode (agent preset): ${state.preset === undefined
+            ? '未决定 / undecided'
+            : state.preset.applied
+              ? `${state.preset.id}（已切换 / switched）`
+              : `${state.preset.id}（未切换 / not switched: ${state.preset.error}）`}`
+            + `${state.preset?.why === undefined ? '' : ` · ${state.preset.why}`}`,
+          `小模型判定开销 judge cost: ~${Math.round(state.judgeChars / 3.5)} tokens（累计，含输入与输出）`,
+          `小模型计费 judge billing: ${judge.calls} calls (hint ${judge.hintCalls}) · input ${judge.inputTokens} tokens (cacheRead ${judge.cacheReadTokens}) · output ${judge.outputTokens} tokens · cost ${judge.cost.toFixed(6)} ${judge.currency}`,
+          `judge cache hits: ${judge.cacheHits} · per-turn limit ${judge.maxJudgePerTurn} · per-session limit ${judge.maxJudgePerSession}`,
+          `缓存策略 cache policy: ${config.cachePolicy}${state.cacheLocked === true ? ' (locked)' : ''} · switches ${state.switchCount} · blocked ${state.blockedSwitches} · deferred ${state.deferredSwitches}`,
+          '',
+          '估算按 schema 字符数 / 3.5 折算，用于比较多少，不等于真实账单；judge billing 优先使用模型返回的真实 usage。',
+          'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
+        ].join('\n'),
+      }
+    }
+    const keep = state.visible ?? new Set(config.tiers[config.initialTier] ?? [])
+    const summary = reportFor(agent, keep)
+    const hidden = Object.entries(summary.groups).map(([key, group]) => `${key} (${group.tools.length})`)
+    const lines = [
+      `Budget: ${labelFor(keep, config)} (${state.mode})`,
+      `Visible groups: ${[...keep].join(', ') || 'none'}`,
+      hidden.length === 0
+        ? 'No tool group is hidden.'
+        : `Hidden: ${hidden.join(', ')} — about ${summary.tokens} tokens saved per request.`,
+    ]
+    if (ptcOnly()) lines.push('This session runs tools through run_code, where per-tool hiding does not apply.')
+    lines.push(
+      '',
+      'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
+    )
+    return { kind: 'success', text: lines.join('\n') }
+  }
+
+  /** Command entry: read-only commands run immediately; switches may defer. */
+  function commandHandler(invocation) {
+    const agent = invocation?.agent
+    const raw = typeof invocation?.rawInput === 'string' ? invocation.rawInput.trim().toLowerCase() : ''
+    const state = agent === undefined ? undefined : stateOf(agent)
+    if (state === undefined) return { kind: 'error', text: 'No session to report on.' }
+    // cachePolicy 'safe': a switch requested while a turn is open must wait for
+    // the next human turn; changing the visible tool table mid-turn would
+    // invalidate the prompt-prefix cache. 'stats' and empty input are reads.
+    if (raw !== '' && raw !== 'stats' && config.cachePolicy === 'safe' && isTurnOpen(agent)) {
+      const queue = Array.isArray(state.pendingManual) ? state.pendingManual : []
+      queue.push({ type: 'command', raw, trigger: 'command', at: Date.now() })
+      state.pendingManual = queue
+      recordSwitch(state, {
+        kind: 'command',
+        trigger: 'command',
+        applied: false,
+        deferred: true,
+        reason: 'turn-running',
+        raw,
+      })
+      return {
+        kind: 'success',
+        text: `Tool budget change (${raw}) is pending: it will take effect at the start of the next turn (mid-turn tool-table changes would invalidate the prompt cache).`,
+      }
+    }
+    return runCommand(agent, state, raw, { trigger: 'command' })
+  }
+
   try {
     ctx.inject(['commands'], (scoped) => {
       scoped.effect(() => scoped.commands.register({
@@ -2331,86 +3552,7 @@ export function apply(ctx, rawConfig) {
         description: 'Show, pin, or audit this session\'s tool budget (stats, minimal, standard, full, auto, off).',
         input: { hint: 'stats | minimal | standard | full | auto | off' },
         handler(invocation) {
-          const agent = invocation?.agent
-          const raw = typeof invocation?.rawInput === 'string' ? invocation.rawInput.trim().toLowerCase() : ''
-          const state = agent === undefined ? undefined : stateOf(agent)
-          if (state === undefined) return { kind: 'error', text: 'No session to report on.' }
-          if (raw === 'off') {
-            state.mode = 'off'
-            state.tier = 'full'
-            state.visible = new Set(config.tiers.full ?? config.groupKeys)
-            release(agent)
-            state.key = undefined
-            state.applied = false
-            return { kind: 'success', text: 'Tool budget off: every tool group is visible in this session.' }
-          }
-          if (raw === 'auto') {
-            state.mode = 'auto'
-            // Discard the derived plan too: `off` and a pinned `full` both leave
-            // an all-groups set behind, and the monotone union would never shrink
-            // it again — the command would claim to resume while saving nothing.
-            state.classified = false
-            state.visible = undefined
-            state.tier = undefined
-            release(agent)
-            state.key = undefined
-            state.applied = false
-            attach(agent)
-            const now = state.visible ?? new Set()
-            return { kind: 'success', text: `Automatic budget selection resumed (currently ${labelFor(now, config)}).` }
-          }
-          if (TIER_ORDER.includes(raw)) {
-            state.mode = 'pinned'
-            setPlan(agent, raw, new Set(config.tiers[raw] ?? []), { mode: 'pinned' })
-            return { kind: 'success', text: `Tool budget pinned to ${raw}.` }
-          }
-          if (raw === 'stats') {
-            const live = state.visible ?? new Set(config.tiers[config.initialTier] ?? [])
-            const current = reportFor(agent, live)
-            return {
-              kind: 'success',
-              text: [
-                '工具预算统计 / Tool budget stats',
-                `档位 budget: ${labelFor(live, config)} (${state.mode}) · 严格度 strictness: ${config.strictness}`,
-                `已服务模型步 steps: ${state.steps}`,
-                `当前每步隐藏 hidden per step: ~${current.tokens} tokens`,
-                `估算累计节省 estimated total saved: ~${state.savedTokens} tokens`,
-                `拦截被隐藏工具 hidden-tool denies: ${state.stats.hiddenDenied}`,
-                `拦截重复调用 repeat denies: ${state.stats.repeatDenied}`,
-                `推理等级 reasoning effort: ${state.effort ?? '(未写入 / not written)'}`
-                  + `${state.effortSource === undefined ? '' : ` (${state.effortSource})`}`
-                  + ` · 写入次数 writes: ${state.effortWrites}`
-                  + ` · 小模型判定 judge calls: ${state.judgeCalls}`,
-                `自动选档 auto-select: ${autoReasoning ? 'on（插件每条消息自动写推理等级）' : 'off（手动档位，插件不写入）'}`,
-                `会话模式 mode (agent preset): ${state.preset === undefined
-                  ? '未决定 / undecided'
-                  : state.preset.applied
-                    ? `${state.preset.id}（已切换 / switched）`
-                    : `${state.preset.id}（未切换 / not switched: ${state.preset.error}）`}`
-                  + `${state.preset?.why === undefined ? '' : ` · ${state.preset.why}`}`,
-                `小模型判定开销 judge cost: ~${Math.round(state.judgeChars / 3.5)} tokens（累计，含输入与输出）`,
-                '',
-                '估算按 schema 字符数 / 3.5 折算，用于比较多少，不等于真实账单。',
-                'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
-              ].join('\n'),
-            }
-          }
-          const keep = state.visible ?? new Set(config.tiers[config.initialTier] ?? [])
-          const summary = reportFor(agent, keep)
-          const hidden = Object.entries(summary.groups).map(([key, group]) => `${key} (${group.tools.length})`)
-          const lines = [
-            `Budget: ${labelFor(keep, config)} (${state.mode})`,
-            `Visible groups: ${[...keep].join(', ') || 'none'}`,
-            hidden.length === 0
-              ? 'No tool group is hidden.'
-              : `Hidden: ${hidden.join(', ')} — about ${summary.tokens} tokens saved per request.`,
-          ]
-          if (ptcOnly()) lines.push('This session runs tools through run_code, where per-tool hiding does not apply.')
-          lines.push(
-            '',
-            'Usage: /smartbudget [stats] | minimal | standard | full | auto | off',
-          )
-          return { kind: 'success', text: lines.join('\n') }
+          return commandHandler(invocation)
         },
       }), 'dsh-smart-budget: /smartbudget')
     })
@@ -2448,4 +3590,18 @@ export const __testing = {
   readAutoPreference,
   writeAutoPreference,
   autoSettingsFile,
+  verdictFromGroups,
+  normalizePricing,
+  normalizeUsage,
+  extractUsage,
+  estimateUsageText,
+  judgeCost,
+  normalizeJudgeText,
+  hashText,
+  judgeCacheKey,
+  estimateContextTokens,
+  computeSwitchDecision,
+  CACHE_POLICIES,
+  DEFAULT_PRICING,
+  DEFAULT_PAYBACK_TURNS,
 }

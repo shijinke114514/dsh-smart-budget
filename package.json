@@ -1,9 +1,9 @@
 {
   "name": "dsh-smart-budget",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
-  "description": "Small-model judge for DeepSeek Harness: it thinks first, then decides each message's session mode, reasoning effort and visible tool groups before send. Session mode is chosen by the model only, never by a keyword table; chat is a separate opt-in branch switch that pauses auto reasoning. The 2x3 composer shelf holds the 自动推理 switch, the 聊天模式 branch and a 判定 chip whose floating panel shows the model's reasoning text, its choice and the judge's priority order. Controlled A/B on the same task: 58% fewer prompt tokens and ~90% lower cost.",
+  "description": "Cache-first tool-budget plugin for DeepSeek Harness: hides the tool groups a task does not need so their schemas stop costing prompt tokens, and lets a small model judge suggest reasoning effort, tool groups and the session preset. Default cachePolicy 'safe' locks the tool schema and preset after the first real turn, so later messages do not churn the prompt cache; switching back is gated by a cache-cost payback threshold (minSavingsTokens 'auto', paybackTurns 8). Judge calls are throttled per turn and per session, deduplicated by text, and billed into the net-savings accounting. smart_budget reveals groups on demand; /smartbudget stats shows counters, judge cost and switch state.",
   "license": "MIT",
   "main": "index.js",
   "exports": {

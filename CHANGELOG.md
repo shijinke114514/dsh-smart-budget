@@ -1,5 +1,22 @@
 # 变更记录
 
+## v0.10.0 — 2026-12-26（本地，未发布）
+
+> 仅本地打包，尚未创建 GitHub Release / 未上架市场；`package.json` 保持 `private: true`，不发布 npm。
+
+- **新增缓存优先策略 `cachePolicy`，默认 `'safe'`**：
+  - 首次真实 turn 的 hint 决定首轮工具组、会话预设与推理等级，发送前生效；没有 hint 时工具组与推理等级由本地规则兜底，会话预设保持当前值；首轮不做回本检查。
+  - 首轮之后锁定工具 schema 与会话预设，不再按话题自动切换；hint judge 仍运行并计费，effort 仍随新消息调整，但 `mode` / `groups` 建议只记录不应用（`decision.appliedMode: false`、`appliedGroups: false`）。
+  - 只有显式操作（`smart_budget` 工具、`/smartbudget`、聊天模式开关）、新会话或显式 `cachePolicy: 'dynamic'` 才会重评；进行中的 turn 内的显式切换进入 `pendingManual`，延后到下一个人类 turn 开始前应用（`deferredSwitches` 计数），同一 turn 内不切表。
+  - `cachePolicy: 'dynamic'` 保留旧的逐轮自动切换路径，供 A/B 对照。
+- **切换回本门槛**：新增 `paybackTurns`（默认 `8`）、`pricing`（默认 CNY/1M：cache hit `0.2` / cache miss `2` / output `3`）；`minSavingsTokens` 默认改为 `'auto'`（只按回本模型；正数为额外数值下限；`0` 关闭门槛与回本检查）。safe 下收窄需满足 `savedTokens > 0` 且净收益 `> 0`：`costOfSwitch = (nonSchema + newSchema) × (miss − hit) / 1e6`，`savings = paybackTurns × savedTokens × hit / 1e6`。被拦下时保留旧表，不退化成全量或更小表；放宽、换预设与聊天模式不受门槛限制。
+- **hint judge 节流、去重与计费**：新增 `reasoning.maxJudgePerTurn`（默认 `1`，`0` 关闭 hint judge）、`judgeCacheSize`（默认 `32`，归一化文本 + 模型的 LRU 去重）、`judgeLogLimit`（默认 `20`）；`maxJudgePerSession`（默认 `40`）保留，且为 hint judge 与本地规则触发的 effort judge 共享的会话级预算（同一个 `judgeCalls` 计数，缓存命中不占预算）：到上限后 hint 返回 `skipped: 'throttled'`（`reason: 'maxJudgePerSession'`），effort judge 静默放弃。每次真实的 hint / effort judge 调用都从 usage 取 token 并折算费用入账（无 usage 时才估算），失败尝试也计数；`judgeCacheHits` 单独统计。
+- **净省钱口径含 judge 费用**：基准报告 `vsFull.netSavingsCny` = full 总费用 − 策略总费用（主请求含缓存重写罚金 + judge 费用）。
+- **可观测性**：`/smartbudget stats` 增加 judge 计费与缓存策略行（调用次数、输入/输出/缓存读 token、费用、`pricing`、`cachePolicy`、门槛与锁定状态）；`GET /smart-budget/auto` 增加 `judge` 汇总与 `cachePolicy` / `pricing` / `paybackTurns` / `minSavingsTokens` 字段；`/smart-budget/auto` 的 `decision` 增加 `appliedMode` / `appliedGroups`；`switches.count` 统计所有实际生效的计划/预设变更（含首轮首次建立计划），被回本门槛拦下/延后的另记 `blocked` / `deferred`；`log` 默认 `false` 时判题失败只写入状态与 judge 日志（`decision.error` / `judge.log` 可见）。
+- **新增离线基准 `test/benchmark.mjs` / `test/benchmark.test.mjs`（报告 `test/benchmark-report.json`，`meta.version: 3`、`scenarios[]` 多场景）**：两个脚本化长会话——场景 A「轻任务开场 · 话题多变」24 轮、场景 B「重工具开场 · 长期轻任务」18 轮，各做 `full` / `safe` / `dynamic` 三策略对照，假 host 与假 `llm.stream` 驱动真实插件路径，确定性、无网络；计费含缓存重写罚金与 judge 费用。结果：A 中 safe 省 72.384% schema、扣 judge 后总费用比 full 低 38.217%（净省 ¥0.148669）；**B 中 safe 首轮锁全量 schema（省 0）却仍付 18 次 judge，总费用比 full 高 12.151%（净亏 ¥0.031604）**；dynamic 两场景都因缓存重写净亏（比 full 高 166.823% / 21.347%）。这说明「长会话可能净亏」，safe 省钱依赖首轮工具集够用与会话时长。数字与阅读方式见 README「基准：可复现的离线对照」。
+- **文档与宣传口径纠正**：删除「工具表只增不减」等错误描述；README 重写默认安全策略、回本门槛、judge 节流/计费、配置项与默认值、基准命令与报告阅读方式、安装方式（明确 `private: true`，只通过 GitHub Release tarball / 本机插件管理器安装，不发布 npm）。旧「实测省 58% / 约 90% 费用」降级为**单次简单任务 A/B（2 次请求）**的历史数据，并注明 judge 费用未计入、缓存机会成本未计入、长会话可能净亏、不是普遍保证；`package.json` 描述、`locale/zh.json`、`locale/en.json`、`market/entry.yml`、`market/promo.md` 同步更新。
+- **发布物**：`version` 0.10.0，`private: true`；市场条目 tarball 指向 `v0.10.0`（需创建对应 GitHub Release 后才可安装）。
+
 ## v0.9.0 — 2026-12-26
 
 - **改名为 dsh-smart-budget**（原 dsh-tool-budget），避免与 BeckChiang 的同名插件 dsh-tool-budget（npm 包名相同、工具名和路由前缀相同）冲突。GitHub 仓库改名为 shijinke114514/dsh-smart-budget；市场条目换新名重新提 PR。
@@ -27,7 +44,7 @@
 - **左栏恢复 2×3 等宽按钮格**：`grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-rows:28px; gap:6px`；6 个控件正好 2 列 × 3 行，不出现滚动条；以后新增控件自动换行，超出才滚动。恢复统一按钮外观（等宽 ~105×28、圆角 8、1px 边框、12px 字）。
 - **滚动条美化**：6px 宽、圆角 999px、带 1px 透明边（`background-clip:padding-box` 让滑块更细更靠中）、轨道透明且上下留 2px；默认 `--dsw-alias-scrollbar-bg-l2` 半透明、hover 用 `--dsw-alias-scrollbar-hover-l2` 变深；同时设 `scrollbar-width:thin` / `scrollbar-color` 兜底。
 - 中线保留 `_tools` 的 `border-right`（真实列边界）；卡片仍 140px 固定高、右侧 84px 滚动文本区；权限菜单/判定面板定位不受影响。
-- **简介重写 + 首个公开发布 v0.8.0**：README / package description / locale 中英文 / 市场条目与文案全部改成「小模型先推理再决定（模式 / 等级 / 工具组）+ 判定可视化 + 聊天模式默认屏蔽 + 新输入框两栏 UI」；附同任务 A/B 实测：prompt token −58%、费用约 −90%。发布到 GitHub（v0.8.0 tag + Release + tarball）并更新插件市场 PR #22925。
+- **简介重写 + 首个公开发布 v0.8.0**：README / package description / locale 中英文 / 市场条目与文案全部改成「小模型先推理再决定（模式 / 等级 / 工具组）+ 判定可视化 + 聊天模式默认屏蔽 + 新输入框两栏 UI」；附同任务 A/B 实测：prompt token −58%、费用约 −90%。发布到 GitHub（v0.8.0 tag + Release + tarball）并更新插件市场 PR #22925。（**历史口径，v0.10.0 已降级**：该数据只是单次简单任务 A/B（2 次请求），judge 费用未计入、缓存机会成本未计入，长会话可能净亏，不是普遍保证，不再作为宣传结论。）
 
 ## v0.7.9 — 2026-12-19
 
