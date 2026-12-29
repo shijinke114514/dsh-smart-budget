@@ -84,3 +84,15 @@
 - **止损**：宿主没有第三方可恢复地暂停正在运行的工具或模型步骤的通用机制；`agent/pre-step` 只能整体 reject 一步，`Agent.cancel` 是硬停不可原地恢复，所以运行时的 `stop.warn` / `stop.pause` 是 **advisory（提示与状态机）**，不会阻断工具/模型、不以抛错或退出伪装暂停。`continue once/task/replan/stop` 只修改 Thunder 状态机，`applied:false` 的 pause 不会写成已阻断。后台通过公开 `session.readEvents()` 只读 `tool/call` 与 `tool/result` 观察重复签名、相同错误、证据无进展和预算阈值；**不监听 `tools/post-execute`**，不改工具结果、不压缩/裁剪历史、不调用 `compaction` / `toolResultPruner`。
 - **客户端**：沿用 `window.__ModuleLoader__` 工厂、`conversation.input.left` slots 与同源 `GET/POST /smart-budget/auto`；浮层保留原有四块与无障碍/2 秒轮询，并增加可展开的雷霆区。旧字段 additive 保留，缺少 slots/路由时按钮隐藏并只读降级。
 - **账本**：主模型金额优先取 `assistant/message.data.usage`（互斥桶 + 静态价表），按事件 seq 去重；若事件没有 usage，Thunder 任务账本以字符估算、全部输入按 miss 价保守入账并标记 `character-estimate`，不把估算写成实测缓存命中或 cacheGuard 证据。judge 实费经现有 `recordJudge` 进入同一任务账本并去重；`avoidedSpendEstimateCny` 仅单列“预计避免”。`dsh-cost-meter` 未作为硬依赖、本轮未调用其第三方接口；`tokenMeter` 仅只读用于上下文信号，缺失/异常时回退。
+
+## v1.1.0 对 DSH 0.4.0-rc.1 的再核对（替代上文冲突处）
+
+上文是 v1.0.0-thunder.1 在 DSH 0.3 上的审计快照。DSH 0.4 升级后按安装版源码与升级指南再次核对，当前实现以这一节为准：
+
+- **服务注入与作用域**：`tools.schemas()` 已移除，插件改为 `inject: ['tools', 'agents']`；按 agent 读取时使用 `agent.ctx.get('tools')` 的该 agent 作用域视图与 `tools.getAll(agent)` / `getRegistration(name, agent)`，无 agent 兼容路径才调用无作用域 `getAll()`。旧的无作用域 schema 读取不再作为主路径。
+- **PTC 根与原生根**：`run_code` 是 PTC 根，`run_code_<lang>` 为原生根；它们来自不同的实际目录（`tools.getAll(agent)/names()` 与 `bindings.describe()`/`snapshot()`）。根工具不能被 mixer 隐藏/限制，也不应放进原生能力菜单；只有非根可隐藏工具参与菜单。PTC-only、目录不可用或绑定未知时保守回退/不夸大推断，绝不能对 `run_code` 发 restrict 或放入 deny。
+- **生命周期与时机**：`agent/created` 仍可用于建立状态；`agent/inbox/inserted` 在 DSH 0.4 是不等待监听器的注入事件（旧代码 `await observe(...,{inbox:true})` 已无效），安全默认首轮计划需在宿主采集工具表前同步应用，且不得等待长耗时 `session.readEvents()`。实现将 inbox 的发布路径拆为短同步计划/Thunder 任务边界，后台事件同步与日志用异步任务且有 await/超时保护；`agent/request-finish` 是新的被动收尾钩子，仅用于对失败/中止请求按 `attemptId` + usage 补记一次，成功请求仍由 `assistant/message` 计费，禁止重复。`agent/pre-step` 必须继续 `return next()` 或透传/消费 next；仍未监听 `tools/post-execute`，不写工具结果、不压缩/裁剪历史、不调用 `compaction` / `toolResultPruner`。
+- **会话事件与子代理**：`session.readEvents(fromSeq, toExclusive)` 仍可读但只应读子会话自有事件；子代理日志的 `inheritedEventCount` 表示父历史条数，插件以其为下界，避免把父会话历史重复计入子会话。事件标识用 `seq`，不依赖不存在的公开 `event.id`；缺 usage 时走保守字符估算。`session.surface`、历史消息、tool result 仍只读，不修改 schema。`SessionSeq` 是数字序号，`SessionLogOffset` 是事件游标。
+- **客户端**：继续使用 `window.__ModuleLoader__` 工厂与 `conversation.input.left` slots，但 v0.4 不再暴露旧的内部 React/模块导入路径；`client.js` 已去除对旧内部类的导入，样式、Markdown 与浮层由自有 CSS/代码实现，按钮/键盘/非阻塞布局保持可用；面板仍保留点击刷新、2 秒轮询（页面隐藏暂停、可见立即恢复）、点击外/Esc 关闭与可访问名称。没有 slots/webServer 时只读降级。
+- **预算与错误路径**：`tokenMeter` 仍是可选只读服务（`pressureTokens`/`contextPressure`、`measure` 的 `baseline`/`totalTokens`），缺失或异常只降级为上次真实 usage/字符估算，绝不用于压缩；`costMeter` 不硬依赖。judge 预留、每日预算、熔断、ROI 与 cacheGuard 保持；`request-finish` 补记同样经过去重。
+- **验证边界**：50 项离线测试与 10 个离线基准场景之外，v1.1.0 在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 完成冷启动、插件加载、GET `/smart-budget/auto` 与 Thunder HTTP 开关冒烟。该冒烟不替代真实桌面会话的 usage/事件顺序/工具切换/客户端浮层端到端验收。
