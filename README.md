@@ -56,9 +56,19 @@
 
 ## 技术细节（给开发者与想核对口径的人）
 
-> 本文档对应 **v1.0.0-thunder.1**（实验性 opt-in Thunder 预设；已发布为 GitHub Release 预发布实验版，见下文「安装」）。默认行为仍是 v0.14.0 的安全/缓存优先策略；Thunder 默认关闭，需显式 `/smartbudget thunder on`。版本、发布说明与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。
+> 本文档对应 **v1.1.0**（DSH 0.4 兼容版，已发布为 GitHub Release；见下文「安装」）。它**仅面向 DSH 0.4.0-rc.1 及以上**（`engines.dsh: ^0.4.0-rc.1`）；上一版 `v1.0.0-thunder.1` 仅保留给 DSH 0.3，不再与本版混用。默认行为仍是安全/缓存优先策略：把当前任务用不到的整组工具 schema 隐藏起来；Thunder 仍是实验性、默认关闭的 opt-in 预设，需显式 `/smartbudget thunder on`。版本、发布说明与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-给 DeepSeek Harness 用的**缓存优先工具预算插件**。`v1.0.0-thunder.1` 起增加实验性的 **Thunder 预设——任务级花费自动驾驶（task-level spend autopilot）**：在**请求发出前**做决策与预算（pre-request decision & budget layer），并为当前任务记一份可审计的决策账本。默认不开启 Thunder；不开启时行为与 v0.14.0 相同：把当前任务用不到的整组工具 schema 隐藏起来，并默认不为了方便而频繁改工具表（改工具表会让 prompt 前缀缓存失效）。
+给 DeepSeek Harness 用的**缓存优先工具预算插件**与**请求时决策/预算层**。v1.1.0 适配 DSH 0.4 的工具、事件与客户端接口；v1.0.0 起提供的实验性 **Thunder 预设——任务级花费自动驾驶（task-level spend autopilot）**在**请求发出前**做决策与预算（pre-request decision & budget layer），并为当前任务记一份可审计的决策账本。它**不是上下文压缩器**，也**不是通用账单仪表盘**：不压缩或改写上下文，不读真实账单，不提供额外的模型/供应商切换或上下文压缩功能。Thunder 默认不开启；不开启时仍可隐藏当前任务用不到的整组工具 schema，并默认不为了方便而频繁改工具表（改工具表会让 prompt 前缀缓存失效）。
+
+## v1.1.0：DSH 0.4 兼容版
+
+- **工具表接入**：`inject` 改为 `['tools', 'agents']`，使用 DSH 0.4 的按 agent 作用域接口 `tools.getAll(agent)` / `getRegistration`；不再调用已移除的 `tools.schemas()`。PTC 根工具会被单独识别并缓存，绑定情况通过 `getRegistration` 实测；未知绑定不夸大推断。`run_code` 始终不会被隐藏、限制或放进原生工具菜单。
+- **PTC-only 与原生根**：两类根工具分别处理；菜单回退仍保留原来的行为。
+- **事件与时机**：DSH 0.4 下 `agent/inbox/inserted` 不再等待 safe 手动计划或 Thunder 日志同步；默认方案在宿主采集工具表之前同步应用，存在待定的手动切换时仍会等待；Thunder 的 `beginTask` 在后台同步之后运行。另加被动的 `agent/request-finish` 监听，仅对失败/中止的请求按 `attemptId` 补记一次用量；成功请求仍由 `assistant/message` 事件计费，避免重复计数。分叉会话使用 `inheritedEventCount` 把 `readEvents` 限制在子会话自有事件内。不依赖 `agent/request`、`tools/post-execute`，也不做上下文压缩、裁剪或历史改写。
+- **客户端兼容**：移除对旧宿主内部类的依赖，样式由插件自有 CSS 提供；浮层相对触发按钮/输入区定位并监听视口变化，切换会话时取消旧请求，页面隐藏时暂停 2 秒轮询、恢复可见后立即刷新。交互行为保持不变：点击打开即刷新、可见期间每 2 秒轮询、浮层展示、点击外部或 Esc 关闭；面板可访问名称为「省钱小账本」（打开按钮为「查看省钱小账本」），仍只展示基础卡片、三行「它现在怎么帮你省」、可选的上次建议和 Thunder 开关，高级设置保持折叠。
+- **验证范围**：50 项离线测试全部通过（32 项 Thunder，含 4 项新增 DSH 0.4 契约；3 项客户端兼容；7 项 benchmark；另 8 个文件各 1 项），`test/benchmark-report.json` 已离线重生成（meta.version 6、pluginVersion 1.1.0、10 个场景 A–J）。基准与所有费用数字均为离线、静态价表的模拟估算，不是供应商账单。**真实 host 冒烟**：在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 冷启动，插件成功加载；带认证 GET `/smart-budget/auto` 返回 200，POST `{"thunder":true}` 后 GET `enabled:true`，POST `{"thunder":false}` 后恢复 `balanced`。该冒烟只覆盖版本接纳、插件 apply 与 HTTP 开关；桌面端真实会话内的 usage 读取、事件顺序、工具切换与客户端浮层交互未做完整实机验收。
+
+**当前发布**：GitHub Release [`v1.1.0`](https://github.com/shijinke114514/dsh-smart-budget/releases/tag/v1.1.0)，资产 `dsh-smart-budget-1.1.0.tgz`；`market/entry.yml` 的 tarball 指向该资产。`package.json` 为 `private: true`，**不发布 npm**。上一版 Release `v1.0.0-thunder.1` 仅用于 DSH 0.3，不要与 v1.1.0 混装。
 
 > 先说结论：本插件优化的是「可见工具 schema 的 token」与「prompt 缓存命中」之间的平衡，**不承诺任何固定比例或金额的省钱**。是否划算取决于工具规模、上下文长度、会话长度、供应商的缓存计费与命中率。文末有可复现的离线模拟和明确的限制说明；插件自己的「节省」「净收益」「预计避免」都是按**静态配置价表**算出的估算，不是供应商账单，也不会读取你的真实账单。它**不是上下文压缩器**（不压缩、不改写历史消息或工具结果）、**不是通用账单仪表盘**（不读真实账单、不做账目聚合）、**不切换模型或供应商**、**不上传数据**（不发起额外网络请求）。
 
@@ -70,9 +80,9 @@
 - 输入框保留三个入口：**自动推理**开关、**聊天模式**（独立分支）开关、**省钱小账本**（原「判定」标签）。组件每 2 秒自动刷新，点开小账本时还会立刻再刷新一次，并用大白话只显示基础信息：最上面两张卡是「少读多少 token / 每轮折算约省多少（按缓存低价估算）」和「合计净省 = 少读省下 − 小帮手花了多少」；下面「它现在怎么帮你省」只列三行——自动换挡与工具包、哪些工具说明没给模型看（及是否已经固定）、动脑程度及由谁决定；有记录时再显示一行「上一次小帮手的建议（已用上/只是建议）」。底部是「雷霆」实验开关及一句说明；引擎开关、追加预算、继续/停止等高级操作收进默认折叠的「高级设置」。调用明细、思考原文、单价、熔断和预算账本不再堆在主面板（仍可在命令/API/日志中查看）。
 - 模型还可以调用始终可见的 `smart_budget` 工具，按需放出被隐藏的工具组。
 
-## Thunder 预设（`v1.0.0-thunder.1`，实验性 opt-in）
+## Thunder 预设（实验性 opt-in；自 v1.0.0 引入，v1.1.0 仅做 DSH 0.4 兼容适配）
 
-> **实验性、默认关闭、已发布为 GitHub Release（预发布实验版）**。`v1.0.0-thunder.1` 的 Release 资产为 `dsh-smart-budget-1.0.0-thunder.1.tgz`；[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版。它只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主端到端验证**。API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
+> **实验性、默认关闭，随 v1.1.0 一起作为 GitHub Release 提供**。当前资产为 `dsh-smart-budget-1.1.0.tgz`；[`market/entry.yml`](market/entry.yml) 的 tarball 指向 v1.1.0。历史说明：Thunder 首次随 `v1.0.0-thunder.1` 实验版引入（该版仅适用于 DSH 0.3，资产为 `dsh-smart-budget-1.0.0-thunder.1.tgz`）。v1.1.0 的 Thunder 行为由离线测试、离线假 host 与离线模拟验证；另在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 冷启动成功，并通过 HTTP 验证 `thunder:true/false` 开关，但未做完整真实桌面会话的端到端验收。API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
 
 **定位**：Thunder 是原有缓存优先工具预算之上的**任务级花费自动驾驶**，即**请求前决策与预算层**：在当前任务内记录每次决策（估算 vs 实际）、维护任务预算，并提供能力菜单、缓存车道 advisor 与边际收益止损三个引擎。它**不是**上下文压缩器（不压缩、不裁剪、不改写历史消息或工具结果），**不是**通用账单仪表盘（不读真实账单、不做 provider 账目聚合），**不**改写工具结果，**不**切换模型或供应商，**不**上传数据。
 
@@ -369,13 +379,13 @@ allowed      = savedTokens > 0 && netBenefit > 0
 
 本包是 `"private": true` 的仓库内分发插件，**不发布 npm**，所以没有 `npm install dsh-smart-budget` 这种安装方式。请用下面任一种：
 
-1. **从 GitHub Release 安装 v1.0.0-thunder.1（实验性）**：从 [v1.0.0-thunder.1 Release](https://github.com/shijinke114514/dsh-smart-budget/releases/tag/v1.0.0-thunder.1) 下载 `dsh-smart-budget-1.0.0-thunder.1.tgz`，再交给 DSH 的插件安装流程 / 本机插件管理器（见第 2 条）。也可在本目录执行 `pnpm pack` 自行打包。源仓库是 `shijinke114514/dsh-smart-budget`；[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版 Release 资产。
-2. **本机插件管理器**：直接选择本地打好的 `dsh-smart-budget-1.0.0-thunder.1.tgz` 安装即可。本版包含实验性 opt-in Thunder 预设，默认关闭。
+1. **从 GitHub Release 安装 v1.1.0（当前版，DSH 0.4）**：从 [v1.1.0 Release](https://github.com/shijinke114514/dsh-smart-budget/releases/tag/v1.1.0) 下载 `dsh-smart-budget-1.1.0.tgz`，再交给 DSH 的插件安装流程 / 本机插件管理器（见第 2 条）。也可在本目录执行 `pnpm pack` 自行打包。源仓库是 `shijinke114514/dsh-smart-budget`；[`market/entry.yml`](market/entry.yml) 的 tarball 已指向 v1.1.0 的 Release 资产。**旧用户注意**：`v1.0.0-thunder.1` 的 Release 与 `dsh-smart-budget-1.0.0-thunder.1.tgz` 仅留给 DSH 0.3，不要在 DSH 0.4 上安装。
+2. **本机插件管理器**：选择 `dsh-smart-budget-1.1.0.tgz` 安装即可。本版包含实验性 opt-in Thunder 预设，默认关闭。
 
-- 包内已带 `index.js`、`thunder.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md`、`CHANGELOG.md`、`docs/THUNDER_API_AUDIT.md`、`LICENSE`，不需要构建步骤。
-- 兼容范围以 `package.json` 的 `engines.dsh` 为准（当前 `^0.3.0-rc.1`）。
-- 版本历史与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。从旧版本升级请先看 v1.0.0-thunder.1 与 v0.11.0–v0.14.0 条目里的口径与默认行为变化。
-- **验证范围**：当前离线测试全绿——`node --test test/*.test.mjs` **43 项全过**（`thunder.test.mjs` 28、`benchmark.test.mjs` 7，其余 8 个原有测试文件各 1 项），`test/benchmark-report.json` 含 10 个场景（A–J）；v1.0.0-thunder.1 的行为验证都是离线测试、离线假 host 与离线模拟（`node --test`、`test/benchmark.mjs`），**没有做真实 DSH 宿主的端到端验证**；真实宿主上的 usage 读取、事件顺序与行为仍需你自行确认。Thunder 的 API 审计见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
+- 包内已带 `index.js`、`thunder.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md`、`CHANGELOG.md`、`GUIDE.md`、`docs/THUNDER_API_AUDIT.md`、`LICENSE`，不需要构建步骤。
+- 兼容范围以 `package.json` 的 `engines.dsh` 为准（当前 `^0.4.0-rc.1`，即 **仅 DSH 0.4.0-rc.1 及以上**）。
+- 版本历史与升级注意事项见 [`CHANGELOG.md`](CHANGELOG.md)。从 DSH 0.3 的旧版本升级，请先看 v1.1.0 与历史 v1.0.0-thunder.1、v0.11.0–v0.14.0 条目里的口径与默认行为变化；v1.1.0 新增的是 DSH 0.4 兼容，不改变 Thunder 默认关闭的策略。
+- **验证范围**：50 项离线测试全部通过——`node --test test/*.test.mjs` **50/50 pass**（`thunder.test.mjs` 32，含 4 项新增 DSH 0.4 契约；`client-04-compat.test.mjs` 3；`benchmark.test.mjs` 7；`auto-switch`、`budget`、`cache-policy`、`accounting-contract`、`judge-budget`、`judge-hardening`、`package`、`preset` 8 个文件各 1 项）。`test/benchmark-report.json` 含 10 个场景（A–J），这些行为测试与基准都是离线测试、离线假 host 与离线模拟。另在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 冷启动成功，带认证 GET `/smart-budget/auto` 返回 200，POST Thunder 开关后 GET 状态相应变化并可关闭；该冒烟只覆盖版本接纳、apply 与开关，**不覆盖真实桌面会话的 usage 读取、事件顺序、工具切换与界面交互**。Thunder 的 API 审计见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。
 
 ### 在插件配置里启用
 
@@ -466,7 +476,7 @@ thunder:
 
 ## 基准：可复现的离线对照
 
-`test/benchmark.mjs` 是**完全离线、确定性的模拟**，不需要网络、API key 或真实模型调用；A–F 由假 host 与脚本化的假 `llm.stream` 驱动真实插件代码路径（`apply` → hint 路由 `/smart-budget/auto` → `observe` → `setPlan` / `reindex` → 工具 `restrict`，以及 judge gate、缓存、usage 计费与熔断）；G–J 是 Thunder 的纯离线模型、回放与对账（G 的菜单为策略函数 + 请求模型估算，H 用 `ThunderRuntime` 公开方法做脚本回放，I 调 `simulateLaneRouting` 纯函数，J 对账脚本化混合账本与安全模式回退）。**所有数字都是模型化的估算费用，不是真实 provider 账单，也不是线上 A/B，也不衡量回答质量；G–J 没有真实宿主切换车道或硬停。** 报告的唯一事实来源是仓库里的 [`test/benchmark-report.json`](test/benchmark-report.json)；本文不手工维护会随重生成而漂移的具体数字；下方「基准快照：v1.0.0-thunder.1（当前报告）」由 `test/benchmark-report.json` 直接渲染生成，重跑 benchmark 后以报告为准（重跑后需同步刷新该快照）。
+`test/benchmark.mjs` 是**完全离线、确定性的模拟**，不需要网络、API key 或真实模型调用；A–F 由假 host 与脚本化的假 `llm.stream` 驱动真实插件代码路径（`apply` → hint 路由 `/smart-budget/auto` → `observe` → `setPlan` / `reindex` → 工具 `restrict`，以及 judge gate、缓存、usage 计费与熔断）；G–J 是 Thunder 的纯离线模型、回放与对账（G 的菜单为策略函数 + 请求模型估算，H 用 `ThunderRuntime` 公开方法做脚本回放，I 调 `simulateLaneRouting` 纯函数，J 对账脚本化混合账本与安全模式回退）。**所有数字都是模型化的估算费用，不是真实 provider 账单，也不是线上 A/B，也不衡量回答质量；G–J 没有真实宿主切换车道或硬停。** 报告的唯一事实来源是仓库里的 [`test/benchmark-report.json`](test/benchmark-report.json)；本文不手工维护会随重生成而漂移的具体数字；下方「基准快照：v1.1.0（当前报告）」由 `test/benchmark-report.json` 直接渲染生成，重跑 benchmark 后以报告为准（重跑后需同步刷新该快照）。
 
 ### 复现命令
 
@@ -478,7 +488,7 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" test/benchmark.mjs        # 生成
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/benchmark.test.mjs   # 校验基准与报告口径
 ```
 
-v1.0.0-thunder.1 的基准（`meta.version: 6`）已定稿在 `test/benchmark-report.json`（`meta.scenarioCount: 10`，插件版本 1.0.0-thunder.1）：A–F 是 v0.14.0 起沿用的同一组脚本化长会话，每个场景对照 `full` / `safe` / `dynamic` 策略，覆盖轻任务开场话题多变（A）、重工具开场长期轻任务（B）、重复同一提问的锁定与本地 hint 缓存（C）、昂贵 judge 下的最坏成本硬预算与价表覆盖（D）、首通即被硬预算拒绝的极小预算（E）、以及 `lockedJudge: 'auto'` 的 effort-only 观察窗（F）。G–J 是新增的 Thunder 离线场景（`meta.thunder.ids`）：G 能力菜单 vs v0.14 分组基线（`meta.scenariosSummary.G` 的 `full` / `groupsSafe` / `groupsDynamic` / `menu` 四行 + `menuDecision` / `thresholds` / `fallbacks`）、H 无进展止损的离线脚本回放（`H.rows` 的 `off` / `warnOnly` / `pauseStop` / `pauseContinue`）、I 缓存车道离线模拟（`I.rows` 的 `dynamic` / `safe` / `lane` + `verdict`）、J 菜单 + 车道规划 + 止损 + judge 的混合对账（`J.totals` / `J.reconciliation` / `J.strategies` / `J.fallback`）。场景的具体轮数、脚本与假设写在报告的 `meta.scenarios` / `meta.assumptions` 与生成器里，以报告文件为准。
+v1.1.0 的基准（`meta.version: 6`）已定稿在 `test/benchmark-report.json`（`meta.scenarioCount: 10`，插件版本 1.1.0；由 `test/benchmark.mjs` 离线重新生成，请勿手改数字）：A–F 是 v0.14.0 起沿用的同一组脚本化长会话，每个场景对照 `full` / `safe` / `dynamic` 策略，覆盖轻任务开场话题多变（A）、重工具开场长期轻任务（B）、重复同一提问的锁定与本地 hint 缓存（C）、昂贵 judge 下的最坏成本硬预算与价表覆盖（D）、首通即被硬预算拒绝的极小预算（E）、以及 `lockedJudge: 'auto'` 的 effort-only 观察窗（F）。G–J 仍是自 v1.0.0 起的 Thunder 离线场景（`meta.thunder.ids`）：G 能力菜单 vs v0.14 分组基线（`meta.scenariosSummary.G` 的 `full` / `groupsSafe` / `groupsDynamic` / `menu` 四行 + `menuDecision` / `thresholds` / `fallbacks`）、H 无进展止损的离线脚本回放（`H.rows` 的 `off` / `warnOnly` / `pauseStop` / `pauseContinue`）、I 缓存车道离线模拟（`I.rows` 的 `dynamic` / `safe` / `lane` + `verdict`）、J 菜单 + 车道规划 + 止损 + judge 的混合对账（`J.totals` / `J.reconciliation` / `J.strategies` / `J.fallback`）。场景的具体轮数、脚本与假设写在报告的 `meta.scenarios` / `meta.assumptions` 与生成器里，以报告文件为准。v1.1.0 没有新增模型切换、上下文压缩或计费引擎；它是 DSH 0.4 兼容版，费用口径仍是静态价表下的离线估算。
 
 ### 怎么读报告
 
@@ -491,9 +501,9 @@ v1.0.0-thunder.1 的基准（`meta.version: 6`）已定稿在 `test/benchmark-re
 7. 报告字段以 `test/benchmark-report.json` 的实际键名为准；`node -e` 或任意 JSON 查看器都可直接读。若这里的描述与报告键名不一致，以报告与生成器为准。
 
 <!-- BENCH-SNAPSHOT:START -->
-### 基准快照：v1.0.0-thunder.1（当前报告）
+### 基准快照：v1.1.0（当前报告）
 
-v1.0.0-thunder.1 的离线基准直接取自 [`test/benchmark-report.json`](test/benchmark-report.json)：`meta.version: 6`、`meta.scenarioCount: 10`、`meta.pluginVersion: 1.0.0-thunder.1`（插件 `index.js` 262680 bytes，sha256 `0845f358ad131ac017cba1be46cce450bc6604e46cf37aec34b21cea0ac147f6`）、`simulated/offline/network: true/true/false`（报告 `test/benchmark-report.json` 为 946570 bytes，sha256 `d0db53bb238f44d999a88409b620dbf81bfa43dc4a1a710aaa37502e51823299`）；`meta.turns: 24` 是基准脚本的主轮数，10 个场景各自的轮数见各表。`meta.thunder.ids: ['G', 'H', 'I', 'J']`、`live: false`、`lanesLive: false`。**A–F 是离线假 host + 脚本化假模型的模拟估算（真实插件代码路径在进程内运行）；G–J 是纯离线 Thunder 模型 / 回放 / 对账（G 的菜单为纯策略函数与离线请求模型估算，H 由 `ThunderRuntime` 公开方法驱动，I 是 `simulateLaneRouting` 纯函数，J 是脚本化账本对账）——全部不是真实 provider 账单，不是线上 A/B，也不代表真实宿主切换了车道或发生了硬停；未做真实宿主端到端验证。** A–F 所有策略的 `reservationOverruns` 均为 0。**I 已按修正后的前缀归属模型重算：`safe` 锁定会保持其前缀缓存命中（92.5510%），`lane` 只胜过原地 `dynamic`、仍贵于 `safe`（`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`）。**
+v1.1.0 的离线基准直接取自 [`test/benchmark-report.json`](test/benchmark-report.json)：`meta.version: 6`、`meta.scenarioCount: 10`、`meta.pluginVersion: 1.1.0`（插件 `index.js` 268363 bytes，sha256 `d72c890487ca3dffd045dc4b883d55d666f8b7b77ff74bbd131bab2262f59749`）、`simulated/offline/network: true/true/false`（报告 `test/benchmark-report.json` 为 946550 bytes，sha256 `c609d027ed390b9e3a2ac025d9b81141cf3c71666298fc685c1f39c9c999f6bf`）；`meta.turns: 24` 是基准脚本的主轮数，10 个场景各自的轮数见各表。`meta.thunder.ids: ['G', 'H', 'I', 'J']`、`live: false`、`lanesLive: false`。**A–F 是离线假 host + 脚本化假模型的模拟估算（真实插件代码路径在进程内运行）；G–J 是纯离线 Thunder 模型 / 回放 / 对账（G 的菜单为纯策略函数与离线请求模型估算，H 由 `ThunderRuntime` 公开方法驱动，I 是 `simulateLaneRouting` 纯函数，J 是脚本化账本对账）——全部不是真实 provider 账单，不是线上 A/B，也不代表真实宿主切换了车道或发生了硬停。** 真实 host 仅额外验证了隔离临时 web profile 的冷启动、加载与 HTTP 开关，不替代完整真实桌面会话验收。A–F 所有策略的 `reservationOverruns` 均为 0。**I 已按修正后的前缀归属模型重算：`safe` 锁定会保持其前缀缓存命中（92.5510%），`lane` 只胜过原地 `dynamic`、仍贵于 `safe`（`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`）。**
 
 #### A–F：缓存策略与 judge（同一脚本，v0.14.0 起沿用）
 
@@ -585,7 +595,7 @@ v1.0.0-thunder.1 的离线基准直接取自 [`test/benchmark-report.json`](test
 - `totals.avoidedSpendEstimateCny: 0.0062` 与 `ledgerAvoidedEstimateCny: 0.0062` 单列，`avoidedIncludedInTotals: false`、`avoidedSeparate: true`，不计入 `totalCny`；`stopLoss.avoidedSpendEstimateCny` 同为 0.0062。车道部分 `live:false`、`advisorOnly:true`、`mode:'multi-prefix-lane-plan'`、`switches:3`、`handoffs:3`、`savingVsDynamicCny:0.082138`；其「实际结算」只是对账用的模拟 lane-plan 用量，不是真实分支缓存。止损 `policy:'pause+continue-once'`、`advisoryOnly:true`、`chargedSteps:4`、`skippedSteps:1`、`pausedEvents:1`、`continues:1`、`warnings:2`、`succeeded:true`（脚本标记，不是插件自动判成功）。
 - `fallback`（菜单引擎关闭的新 `ThunderRuntime`）：`mode:'group-fallback'`、`reason:'menu-engine-off'`、`applied:false`、`engineMenuEnabled:false`、`safeMode:true`、2 轮、`schemaTokens:11037`、`totalCny:0.0292372`（main 0.0292372 / judge 0）、`ledgerEntries:5`、`actualKeys:2`、`reconciled:true`、`errors:[]`。这是离线回退检查，不是真实预设运行。
 
-#### 历史快照：v0.12.0（仅作历史对照，不代表 v1.0.0-thunder.1）
+#### 历史快照：v0.12.0（仅作历史对照，不代表 v1.1.0）
 
 以下是 v0.12.0 时从报告读取的快照（单位 `CNY`，`meta.version: 4`、`meta.scenarioCount: 4`、`simulated/offline/network: true/true/false`）。**是离线假 host + 脚本化假模型的模拟估算，不是真实 provider 账单，也不是线上 A/B。** 它对应的计费是 v0.12.0 的 judge 实现（无最坏成本预留、首次超比例即熔断），与 v0.14.0 的行为不同，不能当作 v0.14.0 的基准；重跑 benchmark 后数字可能变化，一切以报告文件为准。
 
@@ -611,25 +621,25 @@ v1.0.0-thunder.1 的离线基准直接取自 [`test/benchmark-report.json`](test
 
 早期文档的「实测省 58% / 约 90% 费用」来自更早版本的**单次简单任务 A/B（2 次请求）**：该数据只描述那一次简单任务，**未计入 judge 费用、未计入缓存机会成本**，不能外推到多轮/多话题/重工具会话，**不是普遍保证**，已不再作为本插件的宣传结论。v0.10.0 文档中的基准数字对应旧计费口径（judge 输入被重复扣缓存、每轮都调用 judge），与 v0.11.0 起使用的互斥桶计费、默认锁定后不调用小模型不可直接比较；v0.12.0 的历史快照也不代表当前版本；请以当前 `test/benchmark-report.json` 为准。
 
-`v1.0.0-thunder.1` 起当前报告新增 G–J 场景（G 能力菜单、H 无进展止损离线回放、I 缓存车道离线模拟、J 菜单 + 车道规划 + 止损 + judge 的混合对账），它们与 A–F 一样是离线模拟：G 的菜单取舍是策略函数 + 请求模型估算，H 是 `ThunderRuntime` 脚本回放（`advisoryOnly:true`），I 是 `simulateLaneRouting` 纯函数（`live:false`，仅建议），J 是脚本化账本对账与安全模式回退（`stopLoss.succeeded` 只是脚本标记，其中 judge 0.00307 为脚本建模的模拟用量，不是运行时 Thunder 的 judge 调用）；**不代表真实宿主发生了硬停、真实会话切换了车道，也不是真实 provider 账单**。其中 I 修正前缀归属后的结论是：`lane` 仅胜过原地 `dynamic`，仍贵于 `safe` 锁 schema（`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`、`laneBenefitVsSafeCny:-0.105161`）；不能把 I 当作车道在线上更省的证据。
+自 `v1.0.0-thunder.1` 起报告包含 G–J 场景（G 能力菜单、H 无进展止损离线回放、I 缓存车道离线模拟、J 菜单 + 车道规划 + 止损 + judge 的混合对账），v1.1.0 沿用这组场景并离线重生成，它们与 A–F 一样是离线模拟：G 的菜单取舍是策略函数 + 请求模型估算，H 是 `ThunderRuntime` 脚本回放（`advisoryOnly:true`），I 是 `simulateLaneRouting` 纯函数（`live:false`，仅建议），J 是脚本化账本对账与安全模式回退（`stopLoss.succeeded` 只是脚本标记，其中 judge 0.00307 为脚本建模的模拟用量，不是运行时 Thunder 的 judge 调用）；**不代表真实宿主发生了硬停、真实会话切换了车道，也不是真实 provider 账单**。其中 I 修正前缀归属后的结论是：`lane` 仅胜过原地 `dynamic`，仍贵于 `safe` 锁 schema（`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`、`laneBenefitVsSafeCny:-0.105161`）；不能把 I 当作车道在线上更省的证据。
 
 ## 已知限制与不保证
 
-- 基准是**模拟**：离线假 host、合成 trace 与脚本化 judge JSON / usage；数字是模型化的估算费用，不是实际账单，也不衡量回答质量。真实命中率、缓存 TTL/计费策略、工具表内容、消息长度都会改变结果。**v1.0.0-thunder.1 也没有做真实 DSH 宿主的端到端验证。**
+- 基准是**模拟**：离线假 host、合成 trace 与脚本化 judge JSON / usage；数字是模型化的估算费用，不是实际账单，也不衡量回答质量。真实命中率、缓存 TTL/计费策略、工具表内容、消息长度都会改变结果。**v1.1.0 的真实 host 冒烟只验证了临时 web profile 冷启动、插件加载与 HTTP 开关，不是完整真实桌面会话的端到端验收。**
 - **是否净省因会话而异**：`safe` 首轮锁定的工具集合适时，后续请求少带 schema；首轮锁得偏宽则整个会话都带着那份 schema。`dynamic` 为了追话题频繁改表，可能付出远高于 schema 节省的缓存重写罚金。judge 成本与是否调用取决于 `lockedJudge`、gate、缓存与熔断；即使默认锁后不再调用，也不构成「一定比 full 便宜」的保证。
 - **运行时账本是保守估算，不是账单**：`schemaSavings` 按隐藏 schema 估算 token × 主模型缓存命中价计算下界，未验证宿主是否真的命中缓存，也未计入重写成本、峰谷价与供应商实际计费规则；`judgeCost` 按静态 `pricing` / `judgePricing` 估算，未接入 provider 实时价目、峰谷折扣或账单。`profitable` / `netBenefit` 只表示这组静态假设下的盈亏，不代表真实已省金额。
 - **比例熔断基于保守节省**：`judgeCostRatioLimit` 的熔断把 `schemaSavings`（按 cache-hit 下界估算，不是账单）与 judge 估算成本比较，因此可能在真实账单尚未亏损时就触发，从而放弃后续可能更有价值的判定。v0.14.0 起比例熔断只在真实调用达到 `judgeBreakerMinCalls`（默认 3）、至少经过 1 个 pre-step 且 `schemaSavings > 0` 后才评估；零 schema 节省时不会因比例熔断立刻锁存，此时由最坏成本预留硬预算兜底。熔断（`judge-cost-ratio-exceeded` 或 `judge-reservation-overrun`）一旦锁存，本会话内不再发真实 judge，**没有运行时清除入口**，只能开新会话或重载插件；它只影响插件内的小模型判定，不影响主模型请求。
 - **硬预算按最坏成本预留，不是绝对不可能超支**：`maxJudgeCostPerSession` 在派发前按最坏成本原子预留，预算不足就不会开始调用；完成后按实际 usage 记账（优先真实 usage）。但上界与记账都依赖 provider 遵守 `maxTokens` 与 usage 报告：若实际 usage 成本超过预留上界（provider 超出 `maxTokens` 或返回超出字节推导的输入 tokens），插件会把超出部分如实入账并记 `reservationOverrun`，随即以 `judge-reservation-overrun` 熔断，本会话之后不再发新 judge。因此它是带超支熔断的 hard worst-case 预算，不是对 provider 行为的绝对保证。另：该预算只覆盖 judge 费用，不覆盖主模型费用。
 - **真实宿主 usage 读取**：回本门槛的 `contextTokens` 与主模型 usage 优先读宿主会话事件里 `assistant/message` 的 `data.usage`；宿主版本不提供该事件/字段时退回字符估算。插件不读取也不依赖宿主的 `costMeter`（不保证存在）。
 - **价格是静态配置**：`pricing` / `judgePricing` 不含峰谷价、实时价目表或供应商账单同步；默认价只是参考，估错会连带影响回本判断、最坏成本预留与熔断。
-- **未做真实宿主端到端**：v1.0.0-thunder.1 的行为验证来自离线测试、离线假 host 与离线模拟；真实宿主上的 usage 读取、事件顺序、预设应用与工具表切换仍需要你自行确认。
+- **真实宿主验证边界**：v1.1.0 的行为验证主要来自 50 项离线测试、离线假 host 与离线模拟；另外在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 冷启动，确认插件加载、GET `/smart-budget/auto` 200 及 Thunder 开关持久化/撤销。真实桌面端会话内的 usage 读取、事件顺序、预设应用、工具表切换与浮层交互仍需要自行实机确认，不声称完整端到端验收。
 - `schema` token 估算按字符数 / 3.5 折算，与 tokenizer 的真实计数有偏差；`/smartbudget stats` 的估算 token 用于比较大小，不等于计费。回本门槛的 `contextTokens` 优先取宿主会话日志上一条真实 usage，取不到时退回字符估算。
 - 默认 `pricing` 只是参考价，请按你的 provider 实际价目配置；估错会改变回本判断、账本与熔断。
 - `safe` 的代价是可能错过后续真正需要的小工具表：首轮之后不再自动缩表，若首轮选得偏宽，整个会话都要带着那份 schema；需要时可显式 `/smartbudget` 或用 `smart_budget` 调整（收窄仍受回本门槛约束）。
 - 若供应商不提供前缀缓存或命中很弱，`delta` 变小、回本更容易，但插件依然按 `pricing` 估算，不探测真实缓存命中。
 - 在 PTC / `run_code` 模式下，工具调用由代码运行时代理，按工具隐藏可能不适用（命令输出会提示）。
 - 小模型判定是额外的模型请求：hint judge 在首轮/未锁定（`autoReasoning` 打开、非聊天分支）或 `dynamic` 时可能发生；effort 兜底 judge 在未锁定或 `dynamic`、或显式 `lockedJudge: 'auto'` 时可能发生，默认 `safe` + `lockedJudge: 'rules'` 下 effort 兜底从首轮起就不会发起，仅首轮前的 hint 可能运行且锁后 hint 也不再调用。两者都有延迟与费用，依赖 provider 模型目录里能找到小模型，并受 `reasoning.judge`、gate、最坏成本预留、`judgeCooldownMs` 与熔断约束；自动推理关闭、聊天模式或 `reasoning.judge: 'off'` 时没有真实 judge 调用。
-- **Thunder 是实验性 opt-in**：默认 `enabled:false`；没有做真实宿主端到端验证，宿主 API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。开启后也只影响本插件自身行为，不改变模型、provider、会话历史或工具结果。
+- **Thunder 是实验性 opt-in**：默认 `enabled:false`；已做临时真实 0.4 web host 的加载与 HTTP 开关冒烟，但未做完整真实桌面会话的端到端验证，宿主 API 依赖与缺口见 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md)。开启后也只影响本插件自身行为，不改变模型、provider、会话历史或工具结果。
 - **Thunder 的暂停/止损只是 advisory**：`stop.pause` 决策为 `applied:false`，带 `advisory-only` / `no-hard-pause-api`；它不会阻断下一次工具调用或模型调用，也不会取消会话。警告、暂停请求、任务预算都只写账本/UI，是否继续、追加预算、停止或接受结果由用户命令/HTTP 决定；**不要把它当成硬预算保护**。
 - **缓存车道不 live**：`lanes.mode='advisor'`、`live:false`；宿主没有公开的会话分支/停放 API，`handoff` 只生成确定性的本地胶囊（`modelUsed:false`），不会真的创建/切换/停放会话或改动缓存前缀；`simulateLaneRouting` 只在离线基准 I 中使用。离线 I（修正前缀归属后）里 `lane` 只胜过原地 `dynamic`，仍贵于 `safe` 锁定（0.248372 vs 0.143211、`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`）。
 - **没有 provider 单请求硬预算/归因**：没有实现按请求设置 provider 的 `maxOutputTokens` 或 reasoning 预算（没有公开稳定的 per-request API，状态中也未实现该字段）；没有实现按 effort 归因的指标。因此 Thunder 的任务预算不能约束 provider 的实际扣费。

@@ -1,6 +1,20 @@
 # 变更记录
 
+## v1.1.0 — 2026-12-29
+
+> **当前版本；已发布为 GitHub Release `v1.1.0`**：资产 `dsh-smart-budget-1.1.0.tgz`，[`market/entry.yml`](market/entry.yml) 的 tarball 指向该资产。`package.json` 的 version 为 `1.1.0`（保持 `private: true`，**不发布 npm**），`engines.dsh` 为 `^0.4.0-rc.1`，**只面向 DSH 0.4.0-rc.1 及以上**。上一版 `v1.0.0-thunder.1` 仅适用于 DSH 0.3，保留为历史 Release。市场条目 PR 已提交，尚待审核/合并，未声称已合并。
+
+- **DSH 0.4 工具表适配**：`inject` 改为 `['tools', 'agents']`，按 agent 作用域调用 `tools.getAll(agent)` / `getRegistration`，移除对已删除接口 `tools.schemas()` 的依赖。PTC 根工具单独识别并缓存，PTC 绑定情况用 `getRegistration` 实测，未知绑定不夸大推断。`run_code` 始终不被隐藏、限制，也不会进入原生工具菜单。
+- **PTC-only 与原生根分流**：两类根工具走不同处理路径；菜单回退仍保持旧行为。此次是宿主 API 兼容，不改变插件定位：仍是缓存优先工具预算与请求时决策/预算层，**不是上下文压缩器，也不是通用账单仪表盘**；没有新增模型/供应商切换或上下文压缩，不依赖 `agent/request`、`tools/post-execute`，不做压缩、裁剪或历史改写。
+- **DSH 0.4 事件时序**：`agent/inbox/inserted` 在 DSH 0.4 下不再等待 safe 手动计划或 Thunder 日志同步；默认方案在宿主采集工具表前同步应用，仅有待定的手动切换时才等待。Thunder 的 `beginTask` 在后台同步之后启动。新增被动的 `agent/request-finish` 监听：失败/中止请求的 usage 按 `attemptId` 最多补记一次；成功请求仍由 `assistant/message` 结算，避免重复计数。分叉会话按 `inheritedEventCount` 只读取子会话自有事件。
+- **客户端兼容**：移除对旧宿主内部类的依赖，改用插件自有 CSS；浮层相对触发按钮/输入区定位并监听视口变化；切换会话取消未完成请求；页面隐藏时暂停 2 秒轮询，恢复可见后立即刷新。行为不变：点击打开即刷新、可见时每 2 秒轮询、浮层展示、点击外部或 Esc 关闭，面板 `aria-label="省钱小账本"`（打开按钮 `aria-label="查看省钱小账本"`），沿用大白话精简卡片、可选建议和默认折叠的高级设置。
+- **验证**：`node --test test/*.test.mjs` 离线 **50 项全部通过**（`thunder.test.mjs` 32，含 4 项新增 DSH 0.4 契约；`client-04-compat.test.mjs` 3；`benchmark.test.mjs` 7；另 8 个测试文件各 1 项）。`test/budget.test.mjs` 修复设置文件隔离，避免用户持久化的 `thunderEnabled:true` 污染离线测试。离线重生成 `test/benchmark-report.json`：`meta.version` 6、`meta.pluginVersion` 1.1.0、10 个场景 A–J、`index.js` 268363 bytes / sha256 `d72c890487ca3dffd045dc4b883d55d666f8b7b77ff74bbd131bab2262f59749`；所有数字均为离线静态价表模拟估算，**不是供应商账单**，未手改。**真实 host 冒烟**：在隔离 `DSH_HOME` 的临时 web profile 用安装版 DSH 0.4.0-rc.1 冷启动，插件成功加载；带认证 GET `/smart-budget/auto` 返回 200，POST `{"thunder":true}` 后 GET `enabled:true`，POST `{"thunder":false}` 后恢复 `balanced`。该冒烟只覆盖版本接纳、插件 apply 与 HTTP 开关；桌面端真实会话内的 usage 读取、事件顺序、工具切换和客户端浮层仍需实机确认。
+- **兼容性与命令**：Thunder 仍是实验性、默认关闭的 opt-in 预设，safe 策略与手动切换语义保持不变；`/smartbudget thunder on|off|status`、`budget`、`continue-once`、`continue`、`replan`、`stop`、`outcome`、`engine` 及旧命令均不变。`THUNDER_VERSION` 仍是 `1.0.0-thunder.1`（线协议/审计常量，不随插件版本改名）。
+- **文档与历史**：README、GUIDE、locale、`market/entry.yml`、`market/README.md`、`market/promo.md` 同步到 v1.1.0/DSH 0.4；下方 v1.0.0-thunder.1 条目保留为 DSH 0.3 历史记录，其中「当前」「未发布」等字眼仅描述当时状态。
+
 ## v1.0.0-thunder.1 — 2026-12-27
+
+> **历史版本（仅适用于 DSH 0.3；非当前）**：以下为 v1.0.0-thunder.1 当时的发布记录，当前版本为顶部 v1.1.0（DSH 0.4）。本节中的测试数、tarball 指向及「未发布」等状态仅代表当时口径。
 
 > **已发布为 GitHub Release（实验性 opt-in 预发布版本）**：`package.json` 的 version 为 `1.0.0-thunder.1`（保持 `private: true`，不发布 npm）；对应 GitHub Release 标签 `v1.0.0-thunder.1` 已上传资产 `dsh-smart-budget-1.0.0-thunder.1.tgz`，v0.11.0–v0.14.0 没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 已指向本版 Release 资产。本版只在离线测试、离线假 host 与离线模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
@@ -16,12 +30,12 @@
 - **界面（后续大白话简化）**：右下角入口改为「省钱小账本」，仍每 2 秒轮询、点开立即刷新、点外面或 Esc 关闭。主面板只保留两张基础卡（少读 token / 每轮折算约省、合计净省 = 少读省下 − 小帮手花费）、「它现在怎么帮你省」三行（自动换挡与工具包、哪些工具说明没给模型看、动脑程度及由谁决定）、一行「上一次小帮手的建议（已用上 / 只是建议）」和底部雷霆实验开关；引擎开关、追加任务预算、继续/重新规划/停止收进默认折叠的「高级设置」。调用拆分、思考原文、单价、熔断、跳过统计、预算账本与完整 Thunder 账本不再堆在主面板，保留在命令/API；旧版服务端缺少 Thunder 字段时按未开启显示。
 - **文档**：README、CHANGELOG、`locale/en.json`、`locale/zh.json`、`market/entry.yml` 的 description、`market/README.md`、`market/promo.md` 同步为 v1.0.0-thunder.1 / Thunder 实验性 opt-in 口径；README 新增 Thunder 章节（架构、三引擎、命令/配置表、HTTP/UI 增量、限制），并将基准快照更新为包含 A–J 的新报告（G 能力菜单策略估算、H 无进展止损离线回放、I 缓存车道离线模拟、J 菜单 + 车道规划 + 止损 + judge 的混合对账；全部为离线模拟/回放/对账，不代表真实账单、真实车道切换或硬停；I 按修正后的前缀归属重算：dynamic 0.4296（0%）/ safe 0.143211（92.5510%）/ lane 0.248372（49.4897%），`bestStrategy:'safe'`、`laneCheaperThanSafe:false`、`regression:true`——lane 只胜过原地 dynamic，仍贵于 safe，不能宣称车道最省）。`market/entry.yml` 的 tarball 仍指向 v0.10.0。新增 [`docs/THUNDER_API_AUDIT.md`](docs/THUNDER_API_AUDIT.md) 记录宿主 API 审计与缺口。
 - **白话教程（2026-12-27 补充）**：新增 [`GUIDE.md`](GUIDE.md)——面向第一次用的人，用“操作手册/提前备好的底料/副驾驶”等比喻解释 token、缓存、小帮手、雷霆三引擎、五毛任务提醒线与五分小帮手硬上限的区别，以及面板每个数字、自动推理/聊天模式、`/smartbudget` 与 thunder 命令表、常见问题和可复制给朋友的短简介。README 顶部、`market/promo.md` 开头、`market/entry.yml` 与 `locale/*.json` 卡片描述改为“省钱小管家”白话简介；`GUIDE.md` 已加入发布文件清单。技术细节与原始基准保留。
-- **测试与基准**：新增离线回归覆盖 Thunder 运行时（菜单装载/裁剪/策略回退、本地搜索与脱敏、胶囊确定性、usage 去重结算、预算/警告/暂停 advisory、continue-once / continue / replan / stop / outcome、跨任务重置）、HTTP 增量接口与命令；benchmark 增加 G–J 场景并重新生成 `test/benchmark-report.json`（实际结果以报告为准）。当前 `node --test test/*.test.mjs` **43 项全过**（`thunder.test.mjs` 28、`benchmark.test.mjs` 7，其余 8 个原有测试文件各 1 项），`test/benchmark-report.json` 含 10 个场景（A–J，`meta.version: 6`）。本版仍只在离线测试与假 host 中验证，未做真实 DSH 宿主端到端验证。
+- **测试与基准（当时口径）**：新增离线回归覆盖 Thunder 运行时（菜单装载/裁剪/策略回退、本地搜索与脱敏、胶囊确定性、usage 去重结算、预算/警告/暂停 advisory、continue-once / continue / replan / stop / outcome、跨任务重置）、HTTP 增量接口与命令；benchmark 增加 G–J 场景并重新生成 `test/benchmark-report.json`（实际结果以报告为准）。当时 `node --test test/*.test.mjs` **43 项全过**（`thunder.test.mjs` 28、`benchmark.test.mjs` 7，其余 8 个原有测试文件各 1 项），`test/benchmark-report.json` 含 10 个场景（A–J，`meta.version: 6`）。当时只在离线测试与假 host 中验证，未做真实 DSH 宿主端到端验证。
 - **升级注意**：默认行为与 v0.14.0 相同，Thunder 默认关闭，不改变现有配置/工具/判定策略；仅增加 `thunder` 配置键、`session.thunder`、`GET`/`POST` 增量字段、面板紧凑区与 `docs/` 文档。未发布，无升级包可安装；发布前不要使用带版本号的 Release 下载链接。
 
 ## v0.14.0 — 2026-12-27
 
-> **尚未发布**：`package.json` 的 version 已升到 0.14.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；当前最新 Release 为顶部 v1.0.0-thunder.1），v0.11.0 / v0.12.0 / v0.13.0 / v0.14.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 现已指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
+> **尚未发布**：`package.json` 的 version 已升到 0.14.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；其后最新 Release 为 v1.0.0-thunder.1，现为仅面向 DSH 0.4 的 v1.1.0），v0.11.0 / v0.12.0 / v0.13.0 / v0.14.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 当时指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0；现指向 v1.1.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
 - **右下角「判定」浮层改成一眼能看懂的实时视图**：
   - 点开即重新请求 `GET /smart-budget/auto`；组件本身每 2 秒自动刷新，所以面板开着时也会持续更新，不再只沿用打开前的旧状态。点外面或 Esc 关闭。
@@ -37,7 +51,7 @@
 
 ## v0.13.0 — 2026-12-26
 
-> **尚未发布**：`package.json` 的 version 已升到 0.13.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；当前最新 Release 为顶部 v1.0.0-thunder.1），v0.11.0 / v0.12.0 / v0.13.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 现已指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
+> **尚未发布**：`package.json` 的 version 已升到 0.13.0（保持 `private: true`，不发布 npm），但本版没有上传 GitHub Release（当时最新 Release 为 v0.10.0；其后最新 Release 为 v1.0.0-thunder.1，现为仅面向 DSH 0.4 的 v1.1.0），v0.11.0 / v0.12.0 / v0.13.0 都没有 Release 产物。[`market/entry.yml`](market/entry.yml) 的 tarball 当时指向 v1.0.0-thunder.1（该历史版本当时指向 v0.10.0；现指向 v1.1.0）。本版只在离线测试与离线假 host 模拟中验证，**未做真实 DSH 宿主的端到端验证**。
 
 - **修复 judgeInFlight 泄漏与 hint 异常处理**：
   - `presetFromHint` 用 `try/catch/finally` 包住真实 hint 调用；`judgeHint` 抛出的异常被捕获，`state.presetJudgeError` 记录 `hint judge failed: ...`，HTTP 返回 200 与 `skipped: 'no-model'`、`error`（不再变成 500）。`finally` 仅在 token 匹配时清除 `state.judgeInFlight` 并释放仍持有的预留；成功、解析失败、超时、异常、stale 都会清理，之后同一会话可再次发起 hint。

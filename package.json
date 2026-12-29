@@ -1,6 +1,6 @@
 {
   "name": "dsh-smart-budget",
-  "version": "1.0.0-thunder.1",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "A friendly spending helper for DeepSeek Harness: before each request it tucks away tool manuals this turn does not need, so the model carries less; once things are arranged it tries to keep them stable and preserve prompt-cache discounts. It works out of the box. The \"Savings Notebook\" under the input box explains in plain words how much was not read, the estimated saving, and what the optional helper model cost. The experimental Thunder switch is off by default: it can offer a thin tool menu and gently warn about repeated calls or spinning in place, but it never hard-stops tools or the model, never compacts chats, rewrites history or switches models. All money figures are static-price estimates, not an official bill. See GUIDE.md for the detailed walkthrough (Chinese).",
@@ -27,7 +27,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.4.0-rc.1"
   },
   "keywords": [
     "deepseek-harness",

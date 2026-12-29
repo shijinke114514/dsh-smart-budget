@@ -402,7 +402,10 @@ const DEFAULTS = {
   log: false,
 }
 
-export const inject = ['tools']
+// DSH 0.4 exposes turn boundaries through the `agents` service and expects
+// scoped tool reads/restrictions to use the Agent key. Declaring both here
+// prevents the plugin from activating before those services are ready.
+export const inject = ['tools', 'agents']
 // New pure helpers are also named exports for offline consumers; the full test
 // surface (including the legacy helpers) stays available via `__testing`.
 export {
@@ -1405,6 +1408,8 @@ export function apply(ctx, rawConfig) {
   const states = new WeakMap()
   /** Agents seen through lifecycle events, for tools/change recomputation. */
   const live = new Set()
+  /** Cached root kind per Agent; a filtered native view must not look like PTC. */
+  const rootKinds = new WeakMap()
   /** Coarse counters, surfaced through the gate tool while a profile is debugged. */
   const diag = { created: 0, inbox: 0, preStep: 0, preExecute: 0, lastHuman: '' }
   /**
@@ -1435,6 +1440,17 @@ export function apply(ctx, rawConfig) {
     } catch {
       return null
     }
+  }
+
+  /**
+   * DSH 0.4 fork subagents inherit a parent event prefix. Only child-owned
+   * events may drive this session's plan, usage, or budget; otherwise a fresh
+   * child would look like a long existing conversation and inherit the
+   * parent's cost. Older hosts lack the field, so it defaults to zero.
+   */
+  const inheritedEventStart = (agent) => {
+    const value = agent?.session?.inheritedEventCount
+    return Number.isSafeInteger(value) && value >= 0 ? value : 0
   }
 
   /**
@@ -1473,17 +1489,6 @@ export function apply(ctx, rawConfig) {
     const service = toolsService()
     if (!service) return []
     try {
-      if (typeof service.schemas === 'function') {
-        const listed = service.schemas()
-        if (Array.isArray(listed)) {
-          return listed.map((entry) => {
-            if (Array.isArray(entry)) return { name: entry[0], tokens: tokensFor(entry[1]) }
-            return { name: entry?.name, tokens: tokensFor(entry) }
-          }).filter((entry) => typeof entry.name === 'string')
-        }
-      }
-    } catch { /* fall through */ }
-    try {
       if (typeof service.getAll === 'function') {
         const listed = service.getAll()
         if (Array.isArray(listed)) {
@@ -1499,13 +1504,38 @@ export function apply(ctx, rawConfig) {
    * A PTC root exposes `run_code` and binds the real tools inside programs, so
    * the per-name hiding this plugin relies on has nothing to act on.
    */
-  function ptcOnly() {
-    // The gate and Thunder router are always-visible control tools and are
-    // never hidden, so they must not turn a PTC-only registry into a "normal"
-    // registry (that would let the menu hide run_code, the PTC root).
-    const names = catalog()
-      .map((entry) => entry.name)
+  function ptcOnly(agent) {
+    // In DSH 0.4 the selected root belongs to the viewing scope. A native
+    // Agent's getAll(agent) lists native schemas; a PTC Agent's list is only
+    // the `run_code` program entry. The unscoped fallback is kept for message
+    // builders that predate an Agent (and for the offline tests).
+    try {
+      const scoped = agent !== undefined && agent !== null ? visibleSnapshot(agent) : undefined
+      if (scoped !== undefined) {
+        // Remember the kind of root the first time we see an unrestricted
+        // view. After our own restrict(), a native Agent's view can shrink to
+        // just run_code + our controls in small fixtures, which would be
+        // indistinguishable from a real PTC root. A PTC root itself is fixed
+        // for the Agent, so the remembered answer is safer than re-guessing
+        // from a filtered snapshot. A later view that clearly exposes native
+        // tools still refreshes the answer.
+        if (rootKinds.has(agent)) {
+          if (!isPtcRootSnapshot(scoped) && scoped.size > 0) rootKinds.set(agent, false)
+          return rootKinds.get(agent)
+        }
+        const kind = isPtcRootSnapshot(scoped)
+        rootKinds.set(agent, kind)
+        return kind
+      }
+    } catch { /* fall through to the unscoped view */ }
+    const names = catalog().map((entry) => entry.name)
       .filter((name) => name !== GATE_TOOL && name !== THUNDER_TOOL)
+    return names.length === 1 && names[0] === 'run_code'
+  }
+
+  function isPtcRootSnapshot(snapshot) {
+    if (!(snapshot instanceof Map)) return false
+    const names = [...snapshot.keys()].filter((name) => name !== GATE_TOOL && name !== THUNDER_TOOL)
     return names.length === 1 && names[0] === 'run_code'
   }
 
@@ -1515,7 +1545,9 @@ export function apply(ctx, rawConfig) {
     const deny = []
     for (const entry of catalog()) {
       const name = entry.name
-      if (name === GATE_TOOL || name === THUNDER_TOOL) continue
+      // run_code is the PTC root entry and is rejected by tools.restrict().
+      // Program bindings are hidden by their own names; never pass the root.
+      if (name === GATE_TOOL || name === THUNDER_TOOL || name === 'run_code') continue
       const group = groupOf(name, matchers)
       if (group === undefined) continue
       if (keep.has(group)) continue
@@ -1546,24 +1578,11 @@ export function apply(ctx, rawConfig) {
           }
         }
       }
-      if (described.size === 0 && typeof service?.schemas === 'function') {
-        const listed = service.schemas()
-        if (Array.isArray(listed)) {
-          for (const pair of listed) {
-            if (!Array.isArray(pair) || typeof pair[0] !== 'string') continue
-            const definition = pair[1]
-            described.set(pair[0], {
-              group: typeof definition?.group === 'string' ? definition.group : undefined,
-              description: typeof definition?.description === 'string' ? definition.description : '',
-            })
-          }
-        }
-      }
     } catch { /* descriptions are optional: names and costs still work */ }
     const never = config.neverHide.map(globToRegExp)
     const tools = []
     for (const entry of catalog()) {
-      if (entry.name === GATE_TOOL || entry.name === THUNDER_TOOL) continue
+      if (entry.name === GATE_TOOL || entry.name === THUNDER_TOOL || entry.name === 'run_code') continue
       const info = described.get(entry.name)
       const group = groupOf(entry.name, matchers) ?? (info?.group || 'other')
       tools.push({
@@ -1571,9 +1590,7 @@ export function apply(ctx, rawConfig) {
         group,
         description: info?.description ?? '',
         tokens: entry.tokens,
-        // run_code may be the PTC root that a host cannot restrict. Treat it
-        // as always visible so a menu never pretends to hide it.
-        alwaysVisible: entry.name === 'run_code' || never.some((re) => re.test(entry.name)),
+        alwaysVisible: never.some((re) => re.test(entry.name)),
       })
     }
     return tools
@@ -1699,7 +1716,7 @@ export function apply(ctx, rawConfig) {
       config: config.thunder,
       enabled: thunderRuntime.enabled === true && thunderToolDispose !== undefined && state.mode !== 'off',
       engineOn: thunderRuntime.engineEnabled('menu'),
-      ptcOnly: ptcOnly(),
+      ptcOnly: ptcOnly(agent),
       tools,
       // The router schema is always present while the menu is active. When
       // tools/change has not refreshed the catalog yet, use a conservative
@@ -2108,7 +2125,10 @@ export function apply(ctx, rawConfig) {
     if (state.thunder.taskId === null || state.thunder.taskId === undefined) return
     let events
     try {
-      events = await agent?.session?.readEvents?.()
+      // Read only child-owned events. DSH 0.4's `inheritedEventCount` marks
+      // the fork boundary; counting a parent's history or usage in this task
+      // would charge the child for spends it never made.
+      events = await agent?.session?.readEvents?.(inheritedEventStart(agent))
     } catch {
       return
     }
@@ -2209,6 +2229,31 @@ export function apply(ctx, rawConfig) {
   }
 
   /**
+   * DSH 0.4 keeps failed/aborted request usage on `agent/request-finish`; it
+   * does not append an `assistant/message` event for those attempts. Record
+   * that provider usage once by attemptId when the host supplies it. Successful
+   * attempts are intentionally ignored here and land via the message log.
+   */
+  function recordThunderAttemptUsage(state, payload, now = Date.now()) {
+    if (thunderRuntime.enabled !== true || state?.thunder === undefined) return
+    if (state.thunder.taskId === null || state.thunder.taskId === undefined) return
+    const kind = payload?.reason?.kind
+    if (kind !== 'error' && kind !== 'aborted') return
+    const canonical = normalizeUsage(payload?.usage)
+    if (canonical === undefined || canonical.totalTokens <= 0) return
+    const attemptId = payload?.attemptId ?? `${payload?.turn ?? '?'}:${payload?.step ?? '?'}:${payload?.startTime ?? '?'}`
+    const cost = judgeCost(canonical, config.pricing)
+    thunderRuntime.recordUsage(state.thunder, {
+      key: `main-attempt:${attemptId}`,
+      cost: cost.cost,
+      kind: 'main',
+      usage: canonical,
+      source: 'provider-usage',
+      now: Number.isFinite(payload?.endTime) ? payload.endTime : now,
+    })
+  }
+
+  /**
    * The tool set this specific agent can actually see. Unlike the global
    * catalog this already reflects every active restriction, which is what makes
    * a before/after diff an honest measure of what this plugin really hid.
@@ -2227,6 +2272,29 @@ export function apply(ctx, rawConfig) {
       }
     } catch { /* no scoped view for this agent */ }
     return undefined
+  }
+
+  /**
+   * DSH 0.4 PTC program bindings are not root entries: getAll(agent) is just
+   * `run_code`. getRegistration(name, agent) still resolves each binding and
+   * honors restrictions, so known candidate names can be measured honestly.
+   * We never claim tokens for names the unscoped catalog cannot enumerate.
+   */
+  function bindingsSnapshot(agent) {
+    try {
+      const service = toolsService()
+      if (typeof service?.getRegistration !== 'function') return new Map()
+      const map = new Map()
+      for (const entry of catalog()) {
+        if (entry.name === GATE_TOOL || entry.name === THUNDER_TOOL || entry.name === 'run_code') continue
+        let registration
+        try { registration = service.getRegistration(entry.name, agent) } catch { registration = undefined }
+        if (registration !== undefined) map.set(entry.name, entry.tokens)
+      }
+      return map
+    } catch {
+      return new Map()
+    }
   }
 
   /** Group a name -> cost map, for the human-readable report. */
@@ -2250,7 +2318,7 @@ export function apply(ctx, rawConfig) {
     const map = new Map()
     const never = config.neverHide.map(globToRegExp)
     for (const entry of catalog()) {
-      if (entry.name === GATE_TOOL || entry.name === THUNDER_TOOL) continue
+      if (entry.name === GATE_TOOL || entry.name === THUNDER_TOOL || entry.name === 'run_code') continue
       if (never.some((re) => re.test(entry.name))) continue
       const group = groupOf(entry.name, matchers)
       if (group === undefined || keep.has(group)) continue
@@ -2313,9 +2381,17 @@ export function apply(ctx, rawConfig) {
       // not force a needless dispose/restrict cycle when it changes alone.
       const key = deny.slice().sort().join(',')
       if (state.key === key) return
+      // Snapshot before releasing so a PTC root is still identifiable while
+      // this plugin's own restriction is active. Its root view is always just
+      // `run_code`; program bindings are measured separately below.
+      const beforeRelease = visibleSnapshot(agent)
+      if (!rootKinds.has(agent)) rootKinds.set(agent, isPtcRootSnapshot(beforeRelease))
+      else if (!isPtcRootSnapshot(beforeRelease) && beforeRelease.size > 0) rootKinds.set(agent, false)
+      const ptcRoot = rootKinds.get(agent) === true
       release(agent)
       // Measured while unrestricted, so the diff below is the real effect.
-      const before = visibleSnapshot(agent)
+      const snapshot = () => ptcRoot ? bindingsSnapshot(agent) : visibleSnapshot(agent)
+      const before = snapshot()
       if (deny.length === 0) {
         state.key = key
         state.applied = false
@@ -2330,7 +2406,7 @@ export function apply(ctx, rawConfig) {
         state.key = key
         state.applied = true
         state.denySet = new Set(deny)
-        const after = visibleSnapshot(agent)
+        const after = snapshot()
         if (before !== undefined && after !== undefined) {
           const hidden = new Map()
           for (const [name, cost] of before) if (!after.has(name)) hidden.set(name, cost)
@@ -2937,7 +3013,7 @@ export function apply(ctx, rawConfig) {
    */
   async function readLastMainUsage(agent) {
     try {
-      const events = await agent?.session?.readEvents?.()
+      const events = await agent?.session?.readEvents?.(inheritedEventStart(agent))
       if (!Array.isArray(events)) return undefined
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i]
@@ -3129,6 +3205,10 @@ export function apply(ctx, rawConfig) {
   /** The last request a human actually made, from the committed session log. */
   function historicalText(agent) {
     try {
+      // DSH 0.4 can create a subagent atop an inherited event prefix. Those
+      // events belong to the parent: a fresh child must not be mistaken for an
+      // existing conversation and instantly locked as `existing-history`.
+      if (inheritedEventStart(agent) > 0) return ''
       const messages = agent?.session?.deriveMessages?.()
       if (!Array.isArray(messages)) return ''
       for (let index = messages.length - 1; index >= 0 && index >= messages.length - 8; index -= 1) {
@@ -4196,21 +4276,32 @@ export function apply(ctx, rawConfig) {
         state.judgeInFlight = undefined
       }
       if (thunderRuntime.enabled === true && state.thunder !== undefined) {
-        try {
-          // Settle the previous task's last provider response before beginning
-          // the next task. The last assistant/message of a turn has no later
-          // pre-step, so the inbox/observe path is its only chance to land in
-          // the ledger (and to trigger that task's final budget evaluation).
-          await syncThunderEvents(agent, state)
-          thunderRuntime.beginTask(state.thunder, { text: normalizedText, now: Date.now() })
-        } catch (error) {
+        // Settle the previous task's last provider response before beginning
+        // the next task, but never yield the inbox hook: DSH 0.4 captures the
+        // tool table immediately after this listener returns. The continuation
+        // corrects any already-linked Thunder action on the following step.
+        const turnAtStart = state.turnSeq
+        void syncThunderEvents(agent, state).then(() => {
+          if (state.turnSeq !== turnAtStart) return
+          try {
+            thunderRuntime.beginTask(state.thunder, { text: normalizedText, now: Date.now() })
+          } catch (error) {
+            warn(`thunder beginTask failed: ${String(error)}`)
+          }
+        }).catch((error) => {
           warn(`thunder beginTask failed: ${String(error)}`)
-        }
+        })
       }
     }
     // Explicit switches made while the previous turn was running land here,
     // before this turn's tool table is captured.
-    if (config.cachePolicy === 'safe') await applyPendingManual(agent, state)
+    // Keep the default inbox path synchronous. The host emits this event
+    // before capturing the step's tool table; awaiting even an already-settled
+    // promise here yields to the microtask queue and loses that step.
+    if (config.cachePolicy === 'safe'
+      && Array.isArray(state.pendingManual) && state.pendingManual.length > 0) {
+      await applyPendingManual(agent, state)
+    }
     if (chatBranch) {
       state.hintDecision = undefined
       state.presetTried = true
@@ -4862,7 +4953,7 @@ export function apply(ctx, rawConfig) {
         config.log
           ? `events c/i/p/x=${diag.created}/${diag.inbox}/${diag.preStep}/${diag.preExecute}${diag.lastHuman === '' ? '' : ` firstHuman=${JSON.stringify(diag.lastHuman)}`}`
           : '',
-        ptcOnly() ? 'This session runs tools through run_code, where per-tool hiding does not apply.' : '',
+        ptcOnly(agent) ? 'This session runs tools through run_code, where per-tool hiding does not apply.' : '',
       ].filter((line) => line !== '').join(' ')).trim(),
     }
   }
@@ -5062,6 +5153,23 @@ export function apply(ctx, rawConfig) {
         warn(`pre-step classification failed: ${String(error)}`)
       }
       return typeof next === 'function' ? next() : undefined
+    })
+
+    // 0.4 moved failed/aborted request usage off the removed request-error
+    // event. Only those attempts carry usage exclusively here; successful
+    // responses still arrive as assistant/message and are synced from the log.
+    ctx.on('agent/request-finish', (payload) => {
+      try {
+        const agent = payload?.agent
+        const state = agent === undefined || agent === null ? undefined : states.get(agent)
+        if (state !== undefined) {
+          ensureThunderTask(state)
+          recordThunderAttemptUsage(state, payload)
+        }
+      } catch (error) {
+        warn(`request-finish accounting failed: ${String(error)}`)
+      }
+      return undefined
     })
 
     // Dispatch-side backstop. The visibility layer already keeps these names
@@ -5648,7 +5756,7 @@ export function apply(ctx, rawConfig) {
         ? 'No tool group is hidden.'
         : `Hidden: ${hidden.join(', ')} — about ${summary.tokens} tokens saved per request.`,
     ]
-    if (ptcOnly()) lines.push('This session runs tools through run_code, where per-tool hiding does not apply.')
+    if (ptcOnly(agent)) lines.push('This session runs tools through run_code, where per-tool hiding does not apply.')
     lines.push(
       '',
       'Usage: /smartbudget [stats] | minimal | standard | full | auto | off | thunder on|off|status',

@@ -3,8 +3,12 @@
  * Client half of dsh-smart-budget.
  *
  * Composer toolbar layout:
- *   row 1:  [自动推理 switch]                      (order 25, beside AI 控制电脑)
- *   row 2:  [聊天模式 switch] [判定 … chip ▸]      (order 26, wrapped below)
+ *   [自动推理 switch] (order 25)  [聊天模式 switch] [判定 … chip ▸] (order 26)
+ *
+ * The plugin only styles its own `.tb-*` controls and compact control groups.
+ * The host composer keeps ownership of its row, tools shelf, wrapping, hidden
+ * state, native buttons, and file rail; nothing here flattens or overrides the
+ * host's `_card`, `_row`, `_tools`, `_modes`, `_scroll`, or `_rail` layout.
  *
  * The host owns both switch values (persisted in a user-level file) and the
  * last judge decision, served on `/smart-budget/auto`: GET reads, POST
@@ -30,45 +34,21 @@ window.__ModuleLoader__.load({
       '.tb-auto[aria-checked="true"] .tb-auto-pill{background:var(--dsw-alias-state-success-primary,#16a34a)}',
       '.tb-auto-knob{position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:#fff;transition:transform .12s ease}',
       '.tb-auto[aria-checked="true"] .tb-auto-knob{transform:translateX(10px)}',
-      // Composer: FIXED height 140px. Left = a 2-column × 3-row grid shelf of
-      // equal tile buttons (~105px × 28px). Six controls fit without scrolling;
-      // extra controls wrap into new rows and the shelf scrolls vertically with
-      // a slim rounded scrollbar. Right = remaining width: 84px text scrollport
-      // on top + trailing row below. The divider is _tools' own border-right,
-      // so it always sits on the real column boundary.
-      '.tb-row2{display:contents}',
-      '.tb-row2 .tb-auto-pill{width:18px;height:10px}',
-      '.tb-row2 .tb-auto-knob{width:6px;height:6px}',
-      '.tb-row2 .tb-auto[aria-checked="true"] .tb-auto-knob{transform:translateX(8px)}',
-      // Rows: [attachment rail (auto, 0 when none)] [text area 1fr] [trailing 32px].
-      'div[class$="_card"]:has(.tb-row2){display:grid;grid-template-columns:224px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) 32px;column-gap:20px;row-gap:6px;height:140px;box-sizing:border-box;padding:8px 12px 10px;align-items:stretch}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_row"]{display:contents}',
-      // Flatten only plain div wrappers so every control becomes a direct grid item
-      // of _tools. NEVER flatten `span[..._root]`: that is the Menu primitive's own
-      // anchor span carrying the CSS `anchor-name`; flattening it breaks anchor
-      // positioning and the permission menu jumps to the window's top-right corner.
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-plugin],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-slot-item],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] [data-slot="conversation.input.left"],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] > div[class$="_modes"],div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .dwmc-host{display:contents}',
-      // Left shelf: 2 columns, auto rows, scroll only when it overflows.
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]{grid-column:1;grid-row:1 / span 3;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:28px;gap:6px;align-content:start;justify-items:stretch;min-width:0;min-height:0;align-self:stretch;overflow-y:auto;overflow-x:hidden;padding-right:8px;border-right:1px solid var(--dsw-alias-border-l1,var(--dsw-alias-border-l2,#ddd));scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,rgba(128,128,128,.35)) transparent}',
-      // Slim, rounded, translucent scrollbar (6px) with a little breathing room.
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar{width:6px;height:6px}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar-track{background:transparent;margin:2px 0}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar-thumb{background:var(--dsw-alias-scrollbar-bg-l2,rgba(128,128,128,.35));border-radius:999px;border:1px solid transparent;background-clip:padding-box}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"]::-webkit-scrollbar-thumb:hover{background:var(--dsw-alias-scrollbar-hover-l2,rgba(128,128,128,.55));background-clip:padding-box}',
-      // One look for every button: same box, radius, border, font, hover.
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] button{box-sizing:border-box;width:100%;min-width:0;height:28px;min-height:28px;margin:0;padding:0 6px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l1,rgba(128,128,128,.3)));border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;flex:none;box-shadow:none}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16))}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] button:disabled{opacity:.5;cursor:default}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .tb-dec{display:flex;min-width:0}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_tools"] .tb-dec .tb-auto-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
-      // Right column: attachment rail (when files/images are attached) on top inside the
-      // message area, text scrollport below, trailing row last. The rail is scaled to
-      // ~55% so thumbnails stay compact and the text area remains usable/scrollable.
-      'div[class$="_card"]:has(.tb-row2) > div[class$="_rail"],div[class$="_card"]:has(.tb-row2) > * > div[class$="_rail"]{grid-column:2;grid-row:1;align-self:end;justify-self:stretch;min-width:0;min-height:0;margin:0;padding:0;zoom:.55;overflow:hidden}',
-      'div[class$="_card"]:has(.tb-row2) > div[class$="_scroll"]{grid-column:2;grid-row:2;align-self:stretch;min-height:0;max-height:none;overflow-y:auto;margin-right:0;padding-right:2px}',
-      'div[class$="_card"]:has(.tb-row2) div[class$="_trailing"]{grid-column:2;grid-row:3;margin-left:0;justify-content:flex-end;align-self:center;min-width:0}',
+      // Plugin-owned control groups only. They are normal flow items in the
+      // host's conversation.input.left slot, so the host controls wrapping,
+      // hidden state, responsive gaps, and every native button's appearance.
+      // The small pill metrics match the compact composer toolbar treatment.
+      '.tb-controls{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;max-width:100%;vertical-align:middle}',
+      '.tb-auto-control{flex:none}',
+      '.tb-decision-controls .tb-auto-pill{width:18px;height:10px}',
+      '.tb-decision-controls .tb-auto-knob{width:6px;height:6px}',
+      '.tb-decision-controls .tb-auto[aria-checked="true"] .tb-auto-knob{transform:translateX(8px)}',
+      '.tb-decision-controls .tb-dec{display:flex;min-width:0;max-width:100%}',
+      '.tb-decision-controls .tb-dec>.tb-auto{min-width:0;max-width:100%}',
+      '.tb-decision-controls .tb-dec .tb-auto-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
       '.tb-dec{position:relative;display:inline-flex;align-items:center;flex:none}',
-      '.tb-dec-panel{position:fixed;z-index:2147483000;max-height:62vh;overflow:auto;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#1e1e1e);border:1px solid var(--dsw-alias-border-l1,#444);box-shadow:0 8px 24px rgba(0,0,0,.35);color:var(--dsw-alias-label-primary,#eee);font-size:12px;line-height:1.55;text-align:left;white-space:normal;cursor:default}',
+      '.tb-dec-panel{position:fixed;z-index:2147483000;max-width:calc(100vw - 16px);max-height:62vh;overflow:auto;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1,#1e1e1e);border:1px solid var(--dsw-alias-border-l1,#444);box-shadow:0 8px 24px rgba(0,0,0,.35);color:var(--dsw-alias-label-primary,#eee);font-size:12px;line-height:1.55;text-align:left;white-space:normal;cursor:default}',
+      '.tb-dec-panel:focus{outline:none}',
       '.tb-dec-row{display:flex;gap:8px;margin:2px 0}',
       '.tb-dec-k{flex:none;width:58px;color:var(--dsw-alias-label-secondary,#999)}',
       '.tb-dec-v{flex:1 1 auto;word-break:break-word}',
@@ -120,18 +100,92 @@ window.__ModuleLoader__.load({
       '.tb-th-ledger summary{cursor:pointer;color:var(--dsw-alias-label-secondary,#bbb);font-weight:600}',
     ].join('\n')
 
-    function fetchJson(query) {
-      return fetch(ENDPOINT + (query || ''), { credentials: 'same-origin', headers: { accept: 'application/json' } })
+    function fetchJson(query, signal) {
+      const init = { credentials: 'same-origin', headers: { accept: 'application/json' } }
+      if (signal) init.signal = signal
+      return fetch(ENDPOINT + (query || ''), init)
         .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status)) })
     }
 
-    function writePref(patch) {
-      return fetch(ENDPOINT, {
+    function writePref(patch, signal) {
+      const init = {
         method: 'POST',
         credentials: 'same-origin',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify(patch),
-      }).then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status)) })
+      }
+      if (signal) init.signal = signal
+      return fetch(ENDPOINT, init)
+        .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status)) })
+    }
+
+    // A request handle works even if AbortController is unavailable: the
+    // effect-local `active` flags and per-session epochs still reject stale
+    // completions without throwing.
+    function createRequestHandle() {
+      let controller = null
+      if (typeof AbortController === 'function') {
+        try { controller = new AbortController() } catch (error) { controller = null }
+      }
+      return { controller: controller, signal: controller ? controller.signal : undefined }
+    }
+
+    function abortHandle(handle) {
+      if (!handle || !handle.controller) return
+      try { handle.controller.abort() } catch (error) { /* already settled or unsupported */ }
+    }
+
+    function abortRequestRef(ref) {
+      const handle = ref.current
+      ref.current = null
+      abortHandle(handle)
+    }
+
+    function documentIsHidden() {
+      return typeof document !== 'undefined' && document.hidden === true
+    }
+
+    function onVisibilityChange(callback) {
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+        return function () {}
+      }
+      document.addEventListener('visibilitychange', callback)
+      return function () {
+        if (typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', callback)
+      }
+    }
+
+    function focusElement(element) {
+      if (!element || typeof element.focus !== 'function') return
+      try { element.focus({ preventScroll: true }) } catch (error) {
+        try { element.focus() } catch (ignored) { /* focus APIs unavailable */ }
+      }
+    }
+
+    function isWithin(container, node) {
+      return !!(container && node && typeof container.contains === 'function' && container.contains(node))
+    }
+
+    // Fixed portal position, recomputed whenever the anchor or its container
+    // changes. Returns null when measurements/viewport are unavailable or the
+    // anchor is fully outside the viewport.
+    function panelPositionFor(anchor) {
+      if (!anchor || typeof anchor.getBoundingClientRect !== 'function' || typeof window === 'undefined') return null
+      const viewWidth = Number(window.innerWidth)
+      const viewHeight = Number(window.innerHeight)
+      if (!Number.isFinite(viewWidth) || !Number.isFinite(viewHeight) || viewWidth <= 16 || viewHeight <= 16) return null
+      let rect
+      try { rect = anchor.getBoundingClientRect() } catch (error) { return null }
+      if (!rect) return null
+      if (rect.bottom < 0 || rect.top > viewHeight || rect.right < 0 || rect.left > viewWidth) return null
+      const width = Math.min(380, viewWidth - 16)
+      const left = Math.min(Math.max(8, rect.left), Math.max(8, viewWidth - width - 8))
+      const bottom = Math.max(8, viewHeight - rect.top + 8)
+      return { position: 'fixed', left: left + 'px', bottom: bottom + 'px', width: width + 'px', zIndex: 2147483000 }
+    }
+
+    function samePanelPosition(a, b) {
+      return !!(a && b && a.left === b.left && a.bottom === b.bottom && a.width === b.width && a.position === b.position && a.zIndex === b.zIndex)
     }
 
     const GROUP_LABELS = { search: '搜索', office: '办公', motion: '动效', desktop: '桌面', team: '团队', routine: '日常' }
@@ -660,10 +714,13 @@ window.__ModuleLoader__.load({
       }, children)
     }
 
-    /** Row 1: the 自动推理 switch. */
+    /** Inline 自动推理 switch, rendered in normal flow of the input.left slot. */
     function AutoReasoningSwitch(props) {
       const [state, setState] = React.useState({ phase: 'loading', auto: false, persisted: true, error: '' })
-      const alive = React.useRef(true)
+      const mountedRef = React.useRef(true)
+      const epochRef = React.useRef(0)
+      const revisionRef = React.useRef(0)
+      const writeRef = React.useRef(null)
       const hintRef = React.useRef('')
       props = props || {}
       const draft = typeof props.useInput === 'function'
@@ -671,58 +728,118 @@ window.__ModuleLoader__.load({
         : ''
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
 
+      React.useEffect(function () {
+        mountedRef.current = true
+        return function () {
+          mountedRef.current = false
+          abortRequestRef(writeRef)
+        }
+      }, [])
+
+      // Every session change invalidates in-flight writes from the previous
+      // session, even when the component instance is reused by the slot host.
+      React.useEffect(function () {
+        epochRef.current += 1
+        return function () {
+          epochRef.current += 1
+          abortRequestRef(writeRef)
+        }
+      }, [sessionId])
+
       // Typing hint: the small-model judge decides mode / effort / tool groups.
       React.useEffect(function () {
         const text = typeof draft === 'string' ? draft.trim() : ''
         if (text === '' || sessionId === '') return undefined
         const key = sessionId + '\u0000' + text
         if (hintRef.current === key) return undefined
+        const handle = createRequestHandle()
+        let active = true
         const timer = setTimeout(function () {
+          if (!active) return
           hintRef.current = key
-          fetch(ENDPOINT, {
+          const init = {
             method: 'POST',
             credentials: 'same-origin',
             headers: { accept: 'application/json', 'content-type': 'application/json' },
             body: JSON.stringify({ sessionId: sessionId, text: text }),
-          }).catch(function () {})
+          }
+          if (handle.signal) init.signal = handle.signal
+          fetch(ENDPOINT, init).catch(function () {})
         }, 350)
-        return function () { clearTimeout(timer) }
+        return function () { active = false; clearTimeout(timer); abortHandle(handle) }
       }, [draft, sessionId])
 
+      // Poll while mounted and the document is visible, even with the panel
+      // closed. A session change starts a fresh effect-local lifetime, so an
+      // older response can never pass the `active`/sequence checks.
       React.useEffect(function () {
-        alive.current = true
-        let timer
-        let interval
+        let active = true
+        let timer = null
+        let interval = null
+        let requestSeq = 0
+        const handle = createRequestHandle()
+        revisionRef.current = 0
+        setState({ phase: 'loading', auto: false, persisted: true, error: '' })
+
         function attempt() {
-          fetchJson('').then(function (json) {
-            if (!alive.current) return
+          if (!active || documentIsHidden()) return
+          if (timer !== null) { clearTimeout(timer); timer = null }
+          const mine = ++requestSeq
+          const revision = revisionRef.current
+          fetchJson('', handle.signal).then(function (json) {
+            if (!active || mine !== requestSeq || revision !== revisionRef.current) return
             setState(function (s) {
               return Object.assign({}, s, { phase: s.phase === 'saving' ? s.phase : 'ready', auto: json.auto === true, persisted: json.persisted !== false, error: '' })
             })
           }).catch(function (error) {
-            if (!alive.current) return
+            if (!active || mine !== requestSeq || revision !== revisionRef.current) return
             setState({ phase: 'error', auto: false, persisted: true, error: String((error && error.message) || error) })
-            timer = setTimeout(attempt, 3000)
+            timer = setTimeout(function () {
+              timer = null
+              attempt()
+            }, 3000)
           })
         }
+
         attempt()
         // Poll so the 自动推理 switch reflects changes made by the 聊天模式 branch
         // switch (turning chat ON turns 自动推理 OFF, and vice versa).
         interval = setInterval(attempt, 2000)
-        return function () { alive.current = false; clearTimeout(timer); clearInterval(interval) }
-      }, [])
+        const offVisibility = onVisibilityChange(function () {
+          if (!documentIsHidden()) attempt()
+        })
+        return function () {
+          active = false
+          clearTimeout(timer)
+          clearInterval(interval)
+          offVisibility()
+          abortHandle(handle)
+        }
+      }, [sessionId])
 
       function toggleAuto() {
         if (state.phase !== 'ready') return
         const next = !state.auto
+        const epoch = epochRef.current
+        const handle = createRequestHandle()
+        abortRequestRef(writeRef)
+        writeRef.current = handle
+        revisionRef.current += 1
         setState(function (s) { return Object.assign({}, s, { phase: 'saving' }) })
-        writePref({ auto: next, sessionId: sessionId }).then(function (json) {
-          if (!alive.current) return
+        function isLive() {
+          return mountedRef.current === true && epoch === epochRef.current && writeRef.current === handle
+        }
+        writePref({ auto: next, sessionId: sessionId }, handle.signal).then(function (json) {
+          if (!isLive()) return
+          writeRef.current = null
+          revisionRef.current += 1
           setState(function (s) {
             return Object.assign({}, s, { phase: 'ready', auto: json.auto === true, persisted: json.persisted !== false, error: json.persisted === false ? 'saved in memory only' : '' })
           })
         }).catch(function (error) {
-          if (!alive.current) return
+          if (!isLive()) return
+          writeRef.current = null
+          revisionRef.current += 1
           setState(function (s) { return Object.assign({}, s, { phase: 'ready', error: String((error && error.message) || error) }) })
         })
       }
@@ -744,46 +861,100 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         h('style', { key: 'tb-auto-css' }, CSS),
-        h('button', {
-          key: 'tb-auto-button',
-          type: 'button',
-          className: 'tb-auto',
-          role: 'switch',
-          'aria-checked': autoOn,
-          'aria-label': autoAria,
-          'aria-busy': busy ? 'true' : undefined,
-          'data-smart-budget-auto': state.phase,
-          title: autoTitle,
-          disabled: !ready,
-          onClick: toggleAuto,
+        h('span', {
+          key: 'tb-auto-control',
+          className: 'tb-controls tb-auto-control',
+          'data-smart-budget-control': 'auto',
         },
-          h('span', { className: 'tb-auto-label' }, '自动推理'),
-          h('span', { className: 'tb-auto-pill', 'aria-hidden': true }, h('span', { className: 'tb-auto-knob' })),
+          h('button', {
+            key: 'tb-auto-button',
+            type: 'button',
+            className: 'tb-auto',
+            role: 'switch',
+            'aria-checked': autoOn,
+            'aria-label': autoAria,
+            'aria-busy': busy ? 'true' : undefined,
+            'data-smart-budget-auto': state.phase,
+            title: autoTitle,
+            disabled: !ready,
+            onClick: toggleAuto,
+          },
+            h('span', { className: 'tb-auto-label' }, '自动推理'),
+            h('span', { className: 'tb-auto-pill', 'aria-hidden': true }, h('span', { className: 'tb-auto-knob' })),
+          ),
         ),
       )
     }
 
+    function initialDecisionState() {
+      return {
+        phase: 'loading', allowChat: false, decision: null, priority: [], judge: null, session: null,
+        cachePolicy: '', loadedAt: 0, open: false, panelPos: null, persisted: true, error: '',
+        thunderPolicy: null, thunder: null, thunderBusy: false, thunderStatus: '', thunderError: false,
+      }
+    }
+
     /**
-     * Row 2: 聊天模式 switch + the judge-decision chip (with its panel).
-     * flex-basis 100% makes the pair wrap under the first row of controls.
+     * 聊天模式 switch + the judge-decision chip (with its portaled panel).
+     * Both live in the normal conversation.input.left slot flow.
      */
     function ChatAndDecision(props) {
       props = props || {}
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
-      const [state, setState] = React.useState({ phase: 'loading', allowChat: false, decision: null, priority: [], judge: null, session: null, cachePolicy: '', loadedAt: 0, open: false, panelPos: null, persisted: true, error: '', thunderPolicy: null, thunder: null, thunderBusy: false, thunderStatus: '', thunderError: false })
+      const [state, setState] = React.useState(initialDecisionState)
       const [budgetDraft, setBudgetDraft] = React.useState('')
-      const alive = React.useRef(true)
+      const mountedRef = React.useRef(true)
+      const epochRef = React.useRef(0)
+      const revisionRef = React.useRef(0)
       const chipRef = React.useRef(null)
       const panelRef = React.useRef(null)
       const loadRef = React.useRef(null)
+      const chatWriteRef = React.useRef(null)
+      const thunderWriteRef = React.useRef(null)
       const thunderBusyRef = React.useRef(false)
 
       React.useEffect(function () {
-        alive.current = true
-        let timer
+        mountedRef.current = true
+        return function () {
+          mountedRef.current = false
+          abortRequestRef(chatWriteRef)
+          abortRequestRef(thunderWriteRef)
+          thunderBusyRef.current = false
+        }
+      }, [])
+
+      // A session change invalidates all in-flight writes and cancels their
+      // request handles. The epoch also guards hosts that reuse this instance.
+      React.useEffect(function () {
+        epochRef.current += 1
+        return function () {
+          epochRef.current += 1
+          abortRequestRef(chatWriteRef)
+          abortRequestRef(thunderWriteRef)
+          thunderBusyRef.current = false
+        }
+      }, [sessionId])
+
+      // One effect-local lifetime per session. `active` is scoped to this
+      // exact effect run (not a shared ref), so cleanup of an older run can
+      // never be re-enabled by a newer session. Request sequence numbers also
+      // prevent an older in-session read from overwriting a newer refresh.
+      React.useEffect(function () {
+        let active = true
+        let timer = null
+        let requestSeq = 0
+        const handle = createRequestHandle()
+        revisionRef.current = 0
+        setState(initialDecisionState())
+        setBudgetDraft('')
+        thunderBusyRef.current = false
+
         function load() {
-          fetchJson(sessionId === '' ? '' : ('?sessionId=' + encodeURIComponent(sessionId))).then(function (json) {
-            if (!alive.current) return
+          if (!active) return
+          const mine = ++requestSeq
+          const revision = revisionRef.current
+          fetchJson(sessionId === '' ? '' : ('?sessionId=' + encodeURIComponent(sessionId)), handle.signal).then(function (json) {
+            if (!active || mine !== requestSeq || revision !== revisionRef.current) return
             setState(function (s) {
               return Object.assign({}, s, {
                 phase: s.phase === 'saving' ? s.phase : 'ready',
@@ -800,25 +971,48 @@ window.__ModuleLoader__.load({
               })
             })
           }).catch(function (error) {
-            if (!alive.current) return
+            if (!active || mine !== requestSeq || revision !== revisionRef.current) return
             setState(function (s) { return Object.assign({}, s, { phase: 'error', error: String((error && error.message) || error) }) })
           })
         }
         loadRef.current = load
         load()
-        timer = setInterval(load, 2000)
-        return function () { alive.current = false; loadRef.current = null; clearInterval(timer) }
+        timer = setInterval(function () {
+          if (!documentIsHidden()) load()
+        }, 2000)
+        const offVisibility = onVisibilityChange(function () {
+          if (!documentIsHidden()) load()
+        })
+        return function () {
+          active = false
+          if (loadRef.current === load) loadRef.current = null
+          clearInterval(timer)
+          offVisibility()
+          abortHandle(handle)
+        }
       }, [sessionId])
 
       function toggleChat() {
         if (state.phase !== 'ready') return
         const next = !state.allowChat
+        const epoch = epochRef.current
+        const handle = createRequestHandle()
+        abortRequestRef(chatWriteRef)
+        chatWriteRef.current = handle
+        revisionRef.current += 1
         setState(function (s) { return Object.assign({}, s, { phase: 'saving' }) })
-        writePref({ allowChat: next, sessionId: sessionId }).then(function (json) {
-          if (!alive.current) return
+        function isLive() {
+          return mountedRef.current === true && epoch === epochRef.current && chatWriteRef.current === handle
+        }
+        writePref({ allowChat: next, sessionId: sessionId }, handle.signal).then(function (json) {
+          if (!isLive()) return
+          chatWriteRef.current = null
+          revisionRef.current += 1
           setState(function (s) { return Object.assign({}, s, { phase: 'ready', allowChat: json.allowChat === true, persisted: json.persisted !== false }) })
         }).catch(function (error) {
-          if (!alive.current) return
+          if (!isLive()) return
+          chatWriteRef.current = null
+          revisionRef.current += 1
           setState(function (s) { return Object.assign({}, s, { phase: 'ready', error: String((error && error.message) || error) }) })
         })
       }
@@ -826,15 +1020,32 @@ window.__ModuleLoader__.load({
       /** Shared POST for Thunder controls: busy -> request -> visible status -> immediate GET. */
       function postThunder(patch, pendingText, okText, clearBudget) {
         if (thunderBusyRef.current) return
+        const epoch = epochRef.current
+        const handle = createRequestHandle()
+        abortRequestRef(thunderWriteRef)
+        thunderWriteRef.current = handle
+        revisionRef.current += 1
         thunderBusyRef.current = true
         setState(function (s) { return Object.assign({}, s, { thunderBusy: true, thunderStatus: pendingText || '提交中…', thunderError: false }) })
         const body = Object.assign({ sessionId: sessionId }, patch)
-        fetch(ENDPOINT, {
+        const init = {
           method: 'POST',
           credentials: 'same-origin',
           headers: { accept: 'application/json', 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
-        }).then(function (res) {
+        }
+        if (handle.signal) init.signal = handle.signal
+        function isLive() {
+          return mountedRef.current === true && epoch === epochRef.current && thunderWriteRef.current === handle
+        }
+        function settleLive() {
+          if (!isLive()) return false
+          thunderWriteRef.current = null
+          thunderBusyRef.current = false
+          revisionRef.current += 1
+          return true
+        }
+        fetch(ENDPOINT, init).then(function (res) {
           return res.text().then(function (text) {
             let json = null
             try { json = text === '' ? null : JSON.parse(text) } catch (e) { json = null }
@@ -847,7 +1058,7 @@ window.__ModuleLoader__.load({
         }).then(function (json) {
           const rejected = json.applied === false
           const reason = typeof json.reason === 'string' ? json.reason : (typeof json.error === 'string' ? json.error : '')
-          if (!alive.current) return
+          if (!settleLive()) return
           if (clearBudget === true && !rejected) setBudgetDraft('')
           setState(function (s) {
             return Object.assign({}, s, {
@@ -858,11 +1069,11 @@ window.__ModuleLoader__.load({
           })
           if (typeof loadRef.current === 'function') loadRef.current()
         }).catch(function (error) {
-          if (!alive.current) return
+          if (!settleLive()) return
           const message = String((error && error.message) || error)
           setState(function (s) { return Object.assign({}, s, { thunderBusy: false, thunderStatus: '操作失败：' + message, thunderError: true }) })
           if (typeof loadRef.current === 'function') loadRef.current()
-        }).then(function () { thunderBusyRef.current = false })
+        })
       }
 
       function toggleThunder(next) {
@@ -907,40 +1118,103 @@ window.__ModuleLoader__.load({
       function toggleOpen() {
         if (!state.open && loadRef.current) loadRef.current()
         setState(function (s) {
-          if (s.open) return Object.assign({}, s, { open: false })
-          const el = chipRef.current
-          let panelPos = null
-          if (el && typeof window !== 'undefined') {
-            const r = el.getBoundingClientRect()
-            const width = Math.min(380, window.innerWidth - 16)
-            const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - width - 8))
-            // Float ABOVE the chip, clamped to the viewport.
-            const bottom = Math.max(8, window.innerHeight - r.top + 8)
-            panelPos = { position: 'fixed', left: left + 'px', bottom: bottom + 'px', width: width + 'px', zIndex: 2147483000 }
-          }
-          return Object.assign({}, s, { open: true, panelPos: panelPos })
+          if (s.open) return Object.assign({}, s, { open: false, panelPos: null })
+          // Float ABOVE the chip, clamped to the viewport. It is recomputed
+          // while open whenever the anchor/composer layout changes.
+          return Object.assign({}, s, { open: true, panelPos: panelPositionFor(chipRef.current) })
         })
       }
 
-      // The panel is portaled to <body>, so it is not clipped by the left shelf's
-      // overflow:auto. Close it on outside click / Esc / resize.
+      // The panel is portaled to <body>, so it is not clipped by a narrow
+      // composer or a host scrolling container. While open, outside clicks and
+      // Esc close it; anchor/composer resizes, scrolling, viewport changes, and
+      // session changes keep the fixed position accurate (or close if the
+      // anchor disappears/leaves the viewport).
       React.useEffect(function () {
         if (!state.open) return undefined
-        function close() { setState(function (s) { return s.open ? Object.assign({}, s, { open: false }) : s }) }
+        if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
+        if (typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return undefined
+        function close() { setState(function (s) { return s.open ? Object.assign({}, s, { open: false, panelPos: null }) : s }) }
         function onDown(ev) {
           const t = ev.target
-          if (panelRef.current && panelRef.current.contains(t)) return
-          if (chipRef.current && chipRef.current.contains(t)) return
+          if (isWithin(panelRef.current, t)) return
+          if (isWithin(chipRef.current, t)) return
           close()
         }
-        function onKey(ev) { if (ev.key === 'Escape') close() }
+        function onKey(ev) {
+          if (ev.key !== 'Escape' || ev.isComposing) return
+          // The open detail dialog owns Escape; it must not also dismiss an
+          // unrelated host menu or edit an underlying input.
+          if (typeof ev.preventDefault === 'function') ev.preventDefault()
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation()
+          if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation()
+          close()
+        }
+        function syncPosition(ev) {
+          if (ev && ev.type === 'scroll' && isWithin(panelRef.current, ev.target)) return
+          const anchor = chipRef.current
+          if (!anchor || anchor.isConnected === false) { close(); return }
+          const next = panelPositionFor(anchor)
+          if (!next) { close(); return }
+          setState(function (s) {
+            if (!s.open || samePanelPosition(s.panelPos, next)) return s
+            return Object.assign({}, s, { panelPos: next })
+          })
+        }
+        function onScroll(ev) { syncPosition(ev) }
+        function onResize() { syncPosition() }
+
+        let observer = null
+        if (typeof ResizeObserver === 'function') {
+          const anchor = chipRef.current
+          if (anchor) {
+            observer = new ResizeObserver(function () { syncPosition() })
+            observer.observe(anchor)
+            let composer = null
+            try { composer = typeof anchor.closest === 'function' ? anchor.closest('[data-composer-card]') : null } catch (error) { composer = null }
+            if (composer && composer !== anchor) observer.observe(composer)
+          }
+        }
+        let viewport = null
+        try { viewport = window.visualViewport || null } catch (error) { viewport = null }
+
         document.addEventListener('mousedown', onDown, true)
         document.addEventListener('keydown', onKey, true)
-        window.addEventListener('resize', close)
+        window.addEventListener('resize', onResize)
+        window.addEventListener('scroll', onScroll, true)
+        if (viewport && typeof viewport.addEventListener === 'function') {
+          viewport.addEventListener('resize', onResize)
+          viewport.addEventListener('scroll', onResize)
+        }
         return function () {
           document.removeEventListener('mousedown', onDown, true)
           document.removeEventListener('keydown', onKey, true)
-          window.removeEventListener('resize', close)
+          window.removeEventListener('resize', onResize)
+          window.removeEventListener('scroll', onScroll, true)
+          if (observer) observer.disconnect()
+          if (viewport && typeof viewport.removeEventListener === 'function') {
+            viewport.removeEventListener('resize', onResize)
+            viewport.removeEventListener('scroll', onResize)
+          }
+        }
+      }, [state.open, sessionId])
+
+      // Move keyboard focus into the dialog when it opens. On close restore it
+      // to the chip unless the user deliberately moved focus to another
+      // control (for example by clicking outside). Every focus operation is
+      // feature-detected and guarded, so unsupported focus APIs are harmless.
+      React.useEffect(function () {
+        if (!state.open || typeof document === 'undefined') return undefined
+        const panel = panelRef.current
+        if (panel && !isWithin(panel, document.activeElement)) focusElement(panel)
+        return function () {
+          if (typeof document === 'undefined') return
+          const current = document.activeElement
+          const trigger = chipRef.current
+          if (!trigger) return
+          if (!current || current === document.body || current === trigger || isWithin(panel, current)) {
+            focusElement(trigger)
+          }
         }
       }, [state.open])
 
@@ -1094,7 +1368,16 @@ window.__ModuleLoader__.load({
 
         bits.push(h('div', { key: 'foot', className: 'tb-dec-note' }, '钱怎么算：少读的 token（按缓存低价，算的是保守下限）− 小帮手实际花的钱。用的是插件里填的静态价目表。'))
 
-        panel = h('div', { className: 'tb-dec-panel', role: 'dialog', 'aria-label': '省钱小账本', ref: panelRef, style: state.panelPos || undefined, 'data-smart-budget-panel': 'plain' }, bits)
+        panel = h('div', {
+          className: 'tb-dec-panel',
+          role: 'dialog',
+          'aria-label': '省钱小账本',
+          'aria-modal': 'true',
+          tabIndex: -1,
+          ref: panelRef,
+          style: state.panelPos || undefined,
+          'data-smart-budget-panel': 'plain',
+        }, bits)
         if (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined') {
           panel = ReactDOM.createPortal(panel, document.body)
         }
@@ -1106,7 +1389,11 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h('span', { key: 'tb-row2', className: 'tb-row2' },
+        h('span', {
+          key: 'tb-decision-controls',
+          className: 'tb-controls tb-decision-controls',
+          'data-smart-budget-control': 'decision',
+        },
           h('button', {
             key: 'tb-chat-button',
             type: 'button',
@@ -1129,6 +1416,7 @@ window.__ModuleLoader__.load({
               className: 'tb-auto',
               ref: chipRef,
               'aria-expanded': state.open ? 'true' : 'false',
+              'aria-haspopup': 'dialog',
               'aria-label': '查看省钱小账本',
               title: chipTitle,
               onClick: toggleOpen,
